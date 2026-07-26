@@ -219,3 +219,6 @@ __marimo__/
 
 # Downloaded moving ai dataset
 data/movingai_dataset.json
+
+# results folder
+results/

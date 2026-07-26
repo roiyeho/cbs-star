@@ -10,9 +10,8 @@ from collections import deque
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
-from cbs import CBS
-#from cbs_star import CBSStar
-from basic_cbs_star import CBSStar
+from cbs_optimized import CBS
+from cbs_star_optimized import CBSStar
 from mapf_algos.lacam import LaCAM
 from mapf_algos.epea_star import EPEAStar
 from mapf_algos.odrm_star import ODrMStar
@@ -20,16 +19,19 @@ from mapf_algos.odrm_star import ODrMStar
 Vertex = Tuple[int, int]
 
 UNSOLVABLE_CLASSES = [
-    #"corridor_swap",
-    #"fully_occupied_permutation",
-    "localized_cycle_unsat",
-    #"corridor_order_reversal",
-    #"cycle_non_rotation",
+    "corridor_swap", 
+    "corridor_order_reversal", 
+    "cycle_non_rotation", 
+    "localized_cycle_unsat", 
+    "cycle_leaf_direct_swap", 
+    "star_leaf_permutation"
+
+    #"cycle_leaf_cross_exchange", 
+    #"bridge_connected_cycle_exchange",
+    #"partially_occupied_cycle_transposition",
     #"cycle_pair_cross_exchange",
-    #"cycle_leaf_cross_exchange",
-    #"compressed_goal_single_inversion",
-    #"one_hole_side_pocket_parity",  
-    #"star_leaf_permutation",
+    #"localized_large_cycle_non_rotation",
+    #"bridge_connected_rotating_distractors"
 ]
 
 
@@ -376,8 +378,11 @@ def make_corridor_swap(
     seed: int,
 ) -> dict:
     """
-    Two core agents swap across a one-cell-wide corridor.
-    Remaining agents are stationary isolated bystanders.
+    Two core agents swap across a fixed one-cell-wide corridor.
+
+    Here, k is the total number of agents: agents 1 and 2 form the
+    unsolvable swap core, and agents 3,...,k are stationary isolated
+    distractors with start == goal.
     """
     if k < 2:
         raise ValueError("corridor_swap requires k >= 2")
@@ -1787,6 +1792,672 @@ def make_cycle_non_rotation(
     )
 
 
+
+# ============================================================
+# Additional selected benchmark classes
+# ============================================================
+
+def _long_disconnected_snake_path(
+    width: int,
+    lane_rows: List[int],
+) -> List[Vertex]:
+    """Construct an induced snake path using rows separated by blocked rows."""
+    path: List[Vertex] = []
+
+    for lane_index, y in enumerate(lane_rows):
+        if lane_index % 2 == 0:
+            x_values = range(width)
+            ending_x = width - 1
+        else:
+            x_values = range(width - 1, -1, -1)
+            ending_x = 0
+
+        path.extend((x, y) for x in x_values)
+
+        if lane_index < len(lane_rows) - 1:
+            path.append((ending_x, y + 1))
+
+    return path
+
+
+def make_localized_large_cycle_non_rotation(
+    width: int,
+    height: int,
+    k: int,
+    rng: random.Random,
+    instance_id: str,
+    rep: int,
+    seed: int,
+) -> dict:
+    """Eight-agent fully occupied non-rotation cycle plus mobile distractors.
+
+    The unsatisfiable core is the perimeter of a 3x3 square. Its eight
+    vertices are fully occupied, and two adjacent agents exchange goals while
+    the remaining six keep their own goals. A legal move in a fully occupied
+    simple cycle preserves cyclic order, so this adjacent transposition is
+    impossible.
+
+    Additional agents move collision-free along a disconnected induced snake
+    path. They enlarge the global problem without enlarging the unsatisfiable
+    core that CBS* must merge.
+    """
+    if k < 8 or k > 25:
+        raise ValueError(
+            "localized_large_cycle_non_rotation requires 8 <= k <= 25"
+        )
+
+    if width < 10 or height < 10:
+        raise ValueError(
+            "localized_large_cycle_non_rotation requires at least 10x10"
+        )
+
+    cycle = [
+        (0, 0),
+        (1, 0),
+        (2, 0),
+        (2, 1),
+        (2, 2),
+        (1, 2),
+        (0, 2),
+        (0, 1),
+    ]
+
+    free: Set[Vertex] = set(cycle)
+    starts: Dict[int, Vertex] = {
+        agent + 1: cell
+        for agent, cell in enumerate(cycle)
+    }
+    goals: Dict[int, Vertex] = dict(starts)
+
+    goals[1], goals[2] = goals[2], goals[1]
+    core_agents = list(range(1, 9))
+
+    num_distractors = k - 8
+
+    if num_distractors > 0:
+        distractor_path = _long_disconnected_snake_path(
+            width,
+            [5, 7, 9],
+        )
+
+        if num_distractors >= len(distractor_path):
+            raise ValueError("Too many distractors for the snake path")
+
+        free.update(distractor_path)
+        displacement = len(distractor_path) - num_distractors
+
+        for local_index in range(num_distractors):
+            agent = 9 + local_index
+            starts[agent] = distractor_path[local_index]
+            goals[agent] = distractor_path[local_index + displacement]
+
+    free, starts, goals = apply_random_transform(
+        width,
+        height,
+        free,
+        starts,
+        goals,
+        rng,
+    )
+
+    return make_instance_dict(
+        instance_id=instance_id,
+        cls_name="localized_large_cycle_non_rotation",
+        width=width,
+        height=height,
+        free=free,
+        starts=starts,
+        goals=goals,
+        rep=rep,
+        seed=seed,
+        core_agents=core_agents,
+    )
+
+
+def make_cycle_leaf_direct_swap(
+    width: int,
+    height: int,
+    k: int,
+    rng: random.Random,
+    instance_id: str,
+    rep: int,
+    seed: int,
+) -> dict:
+    """Five-agent cycle-and-leaf direct swap plus mobile distractors.
+
+    This is a deliberately simpler counterpart to
+    ``cycle_leaf_cross_exchange``. The agent at the cycle-side bridge endpoint
+    swaps goals directly with the leaf agent. The fully occupied bridge cannot
+    be traversed by any legal simultaneous cycle rotation, so the instance is
+    unsolvable. For k >= 15, the two algorithms are typically of the same
+    order of magnitude on this class.
+    """
+    if k < 5 or k > 40:
+        raise ValueError("cycle_leaf_direct_swap requires 5 <= k <= 40")
+
+    if width < 10 or height < 10:
+        raise ValueError("cycle_leaf_direct_swap requires at least 10x10")
+
+    cycle = [
+        (0, 0),
+        (1, 0),
+        (1, 1),
+        (0, 1),
+    ]
+    leaf = (2, 1)
+    core = cycle + [leaf]
+
+    free: Set[Vertex] = set(core)
+    starts: Dict[int, Vertex] = {
+        agent + 1: cell
+        for agent, cell in enumerate(core)
+    }
+    goals: Dict[int, Vertex] = dict(starts)
+
+    # Direct exchange across the bridge: agent 3 is at the cycle-side
+    # endpoint and agent 5 is at the leaf.
+    goals[3], goals[5] = goals[5], goals[3]
+    core_agents = [1, 2, 3, 4, 5]
+
+    num_distractors = k - 5
+
+    if num_distractors > 0:
+        distractor_path = _long_disconnected_snake_path(
+            width,
+            [3, 5, 7, 9],
+        )
+
+        if num_distractors >= len(distractor_path):
+            raise ValueError("Too many distractors for the snake path")
+
+        free.update(distractor_path)
+        displacement = len(distractor_path) - num_distractors
+
+        for local_index in range(num_distractors):
+            agent = 6 + local_index
+            starts[agent] = distractor_path[local_index]
+            goals[agent] = distractor_path[local_index + displacement]
+
+    free, starts, goals = apply_random_transform(
+        width,
+        height,
+        free,
+        starts,
+        goals,
+        rng,
+    )
+
+    return make_instance_dict(
+        instance_id=instance_id,
+        cls_name="cycle_leaf_direct_swap",
+        width=width,
+        height=height,
+        free=free,
+        starts=starts,
+        goals=goals,
+        rep=rep,
+        seed=seed,
+        core_agents=core_agents,
+    )
+
+
+
+
+def _fixed_bridge_rectangle_cycle(
+    width: int,
+    height: int,
+    length: int,
+    need_leaf_room: bool,
+) -> List[Vertex]:
+    """Build an induced rectangle cycle attached to the core by one bridge.
+
+    The core occupies the 2x2 square at x in {0, 1}, y in {0, 1}. The
+    distractor cycle starts at (2, 1), so the edge (1, 1)--(2, 1) is the only
+    connection between the two subgraphs. If ``need_leaf_room`` is true, the
+    chosen rectangle also leaves one free cell to the right of its bottom-right
+    corner for a stationary odd-agent remainder.
+    """
+    if length < 8 or length % 2 != 0:
+        raise ValueError(
+            "The bridge-connected distractor cycle must have even length >= 8"
+        )
+
+    x0, y0 = 2, 1
+    candidates: List[Tuple[int, int]] = []
+
+    for w in range(3, width - x0 + 1):
+        for h in range(3, height - y0 + 1):
+            if 2 * (w + h) - 4 != length:
+                continue
+
+            if need_leaf_room and x0 + w >= width:
+                continue
+
+            candidates.append((w, h))
+
+    if not candidates:
+        raise ValueError(
+            f"Cannot embed a length-{length} bridge-connected cycle on "
+            f"a {width}x{height} grid"
+        )
+
+    # Prefer a compact, nearly square cycle. This keeps the construction away
+    # from the grid boundary and leaves room for the optional stationary leaf.
+    candidates.sort(key=lambda item: (abs(item[0] - item[1]), max(item), item))
+    w, h = candidates[0]
+
+    cycle = rectangle_perimeter_cycle(w, h, x0, y0)
+
+    if not is_induced_cycle(cycle, width, height):
+        raise AssertionError("The bridge-connected distractor cycle is not induced")
+
+    return cycle
+
+
+def make_bridge_connected_rotating_distractors(
+    width: int,
+    height: int,
+    k: int,
+    rng: random.Random,
+    instance_id: str,
+    rep: int,
+    seed: int,
+) -> dict:
+    """One connected, fully occupied graph with a fixed unsatisfiable core.
+
+    Structure
+    ---------
+    A fully occupied 2x2 cycle is connected by one bridge edge to a second,
+    fully occupied cycle. Agents 1 and 2 perform an impossible adjacent
+    transposition in the core. The agents on the second cycle have a valid
+    common cyclic rotation as their goal assignment.
+
+    The entire free graph is one connected component and every free vertex is
+    occupied. Therefore every non-wait simultaneous move is a union of cycle
+    rotations. The connecting edge is a bridge and belongs to no graph cycle,
+    so no agent can cross between the core and distractor regions. The
+    distractors are graph-connected to the core but dynamically independent.
+
+    For odd ``k - 4``, one additional stationary agent occupies a leaf attached
+    by a second bridge to the distractor cycle. The remaining distractors still
+    occupy an even cycle and perform a valid rotation.
+
+    The default 10x10 benchmark supports 12 <= k <= 25, including
+    k in {15, 20, 25}.
+    """
+    if k < 12 or k > 25:
+        raise ValueError(
+            "bridge_connected_rotating_distractors requires 12 <= k <= 25"
+        )
+
+    if width < 10 or height < 10:
+        raise ValueError(
+            "bridge_connected_rotating_distractors requires at least 10x10"
+        )
+
+    core_cycle = [
+        (0, 0),
+        (1, 0),
+        (1, 1),  # core-side bridge endpoint
+        (0, 1),
+    ]
+
+    remaining = k - len(core_cycle)
+    has_stationary_leaf = remaining % 2 == 1
+    moving_distractors = remaining - int(has_stationary_leaf)
+
+    distractor_cycle = _fixed_bridge_rectangle_cycle(
+        width=width,
+        height=height,
+        length=moving_distractors,
+        need_leaf_room=has_stationary_leaf,
+    )
+
+    # rectangle_perimeter_cycle starts at (2, 1), adjacent to the core bridge
+    # endpoint (1, 1). No other core/distractor pair is adjacent.
+    if distractor_cycle[0] != (2, 1):
+        raise AssertionError("Unexpected distractor-cycle bridge endpoint")
+
+    free: Set[Vertex] = set(core_cycle) | set(distractor_cycle)
+    starts: Dict[int, Vertex] = {}
+    goals: Dict[int, Vertex] = {}
+
+    for offset, cell in enumerate(core_cycle):
+        agent = offset + 1
+        starts[agent] = cell
+        goals[agent] = cell
+
+    # Adjacent transposition in a fully occupied cycle: not a cyclic rotation.
+    goals[1], goals[2] = goals[2], goals[1]
+    core_agents = [1, 2, 3, 4]
+
+    first_distractor = 5
+    for offset, cell in enumerate(distractor_cycle):
+        agent = first_distractor + offset
+        starts[agent] = cell
+
+    # A common clockwise shift shorter than half the cycle gives every moving
+    # distractor a unique shortest direction and collision-free joint motion.
+    rotation = max(1, len(distractor_cycle) // 4)
+    if rotation >= len(distractor_cycle) / 2:
+        rotation = 1
+
+    for offset, _cell in enumerate(distractor_cycle):
+        agent = first_distractor + offset
+        goals[agent] = distractor_cycle[
+            (offset + rotation) % len(distractor_cycle)
+        ]
+
+    if has_stationary_leaf:
+        # Attach a leaf to the bottom-right corner of the rectangle. It is
+        # adjacent to exactly one free vertex and hence connected by a bridge.
+        max_x = max(x for x, _y in distractor_cycle)
+        max_y = max(y for _x, y in distractor_cycle)
+        leaf = (max_x + 1, max_y)
+
+        if not in_bounds(leaf, width, height) or leaf in free:
+            raise AssertionError("Could not place the stationary bridge leaf")
+
+        adjacent_free = [u for u in neighbors4(leaf) if u in free]
+        if len(adjacent_free) != 1:
+            raise AssertionError(
+                "The stationary remainder must be attached by exactly one bridge"
+            )
+
+        agent = first_distractor + len(distractor_cycle)
+        free.add(leaf)
+        starts[agent] = leaf
+        goals[agent] = leaf
+
+    if len(free) != k or set(starts.values()) != free or set(goals.values()) != free:
+        raise AssertionError(
+            "The bridge-connected construction must be fully occupied"
+        )
+
+    # Verify that the free graph is a single connected component before the
+    # optional grid symmetry is applied.
+    graph = grid_graph(width, height, all_cells(width, height) - free)
+    seen = {next(iter(free))}
+    queue = deque(seen)
+    while queue:
+        vertex = queue.popleft()
+        for neighbor in graph[vertex]:
+            if neighbor not in seen:
+                seen.add(neighbor)
+                queue.append(neighbor)
+
+    if seen != free:
+        raise AssertionError("The bridge-connected map is not connected")
+
+    free, starts, goals = apply_random_transform(
+        width,
+        height,
+        free,
+        starts,
+        goals,
+        rng,
+    )
+
+    return make_instance_dict(
+        instance_id=instance_id,
+        cls_name="bridge_connected_rotating_distractors",
+        width=width,
+        height=height,
+        free=free,
+        starts=starts,
+        goals=goals,
+        rep=rep,
+        seed=seed,
+        core_agents=core_agents,
+    )
+
+
+
+def _embedded_rectangle_cycle(
+    width: int,
+    height: int,
+    length: int,
+    x0: int,
+    y0: int,
+) -> List[Vertex]:
+    """Construct an induced rectangular cycle of a specified even length."""
+    if length < 4 or length % 2 != 0:
+        raise ValueError("Rectangle-cycle length must be even and at least 4")
+
+    candidates: List[Tuple[int, int]] = []
+
+    for w in range(2, width - x0 + 1):
+        for h in range(2, height - y0 + 1):
+            if 2 * (w + h) - 4 != length:
+                continue
+
+            # Except for the 2x2 four-cycle, width or height 2 creates a
+            # ladder with extra grid edges rather than an induced cycle.
+            if length > 4 and (w < 3 or h < 3):
+                continue
+
+            candidates.append((w, h))
+
+    if not candidates:
+        raise ValueError(
+            f"Cannot embed a length-{length} cycle at ({x0}, {y0}) "
+            f"on a {width}x{height} grid"
+        )
+
+    candidates.sort(key=lambda item: (abs(item[0] - item[1]), max(item), item))
+    w, h = candidates[0]
+    cycle = rectangle_perimeter_cycle(w, h, x0, y0)
+
+    if not is_induced_cycle(cycle, width, height):
+        raise AssertionError("Embedded rectangle is not an induced cycle")
+
+    return cycle
+
+
+def make_bridge_connected_cycle_exchange(
+    width: int,
+    height: int,
+    k: int,
+    rng: random.Random,
+    instance_id: str,
+    rep: int,
+    seed: int,
+) -> dict:
+    """Fully occupied cycles connected by a bridge, with a cross-cycle exchange.
+
+    All k agents belong to one connected, fully occupied unsolvable core.
+    For even k, a four-vertex cycle is connected directly to a cycle of
+    length k-4. For odd k, one occupied connector vertex is inserted between
+    the cycles and the second cycle has length k-5.
+
+    The goals exchange one agent from each cycle. Agents may rotate within
+    either cycle, but no legal fully occupied motion can traverse a bridge,
+    so the cross-cycle exchange is impossible.
+    """
+    if k < 12 or k > 25:
+        raise ValueError(
+            "bridge_connected_cycle_exchange requires 12 <= k <= 25"
+        )
+
+    if width < 10 or height < 10:
+        raise ValueError(
+            "bridge_connected_cycle_exchange requires at least a 10x10 grid"
+        )
+
+    left_cycle = [
+        (0, 0),
+        (1, 0),
+        (1, 1),  # bridge-side vertex
+        (0, 1),
+    ]
+
+    has_connector = (k % 2 == 1)
+    connector: Optional[Vertex] = (2, 1) if has_connector else None
+    right_x0 = 3 if has_connector else 2
+    right_cycle_length = k - len(left_cycle) - int(has_connector)
+
+    right_cycle = _embedded_rectangle_cycle(
+        width=width,
+        height=height,
+        length=right_cycle_length,
+        x0=right_x0,
+        y0=1,
+    )
+
+    # The first right-cycle vertex is the unique cycle endpoint of the bridge
+    # or bridge path.
+    if right_cycle[0] != (right_x0, 1):
+        raise AssertionError("Unexpected right-cycle bridge endpoint")
+
+    free: Set[Vertex] = set(left_cycle) | set(right_cycle)
+    if connector is not None:
+        free.add(connector)
+
+    starts: Dict[int, Vertex] = {}
+    goals: Dict[int, Vertex] = {}
+
+    ordered_cells = list(left_cycle)
+    if connector is not None:
+        ordered_cells.append(connector)
+    ordered_cells.extend(right_cycle)
+
+    for index, cell in enumerate(ordered_cells):
+        agent = index + 1
+        starts[agent] = cell
+        goals[agent] = cell
+
+    # Exchange a non-bridge agent from the left cycle with a non-bridge agent
+    # from the right cycle. Each agent can individually reach its assigned
+    # goal, but the exchange cannot be realized jointly across the bridge.
+    left_agent = ordered_cells.index(left_cycle[1]) + 1
+    right_target_cell = right_cycle[len(right_cycle) // 2]
+    right_agent = ordered_cells.index(right_target_cell) + 1
+    goals[left_agent], goals[right_agent] = (
+        goals[right_agent],
+        goals[left_agent],
+    )
+
+    if len(free) != k:
+        raise AssertionError(f"Expected {k} free vertices, created {len(free)}")
+
+    if set(starts.values()) != free or set(goals.values()) != free:
+        raise AssertionError(
+            "The bridge-connected exchange must be a fully occupied permutation"
+        )
+
+    # Confirm that the construction is connected.
+    graph = grid_graph(width, height, all_cells(width, height) - free)
+    queue = deque([ordered_cells[0]])
+    seen = {ordered_cells[0]}
+
+    while queue:
+        vertex = queue.popleft()
+        for neighbor in graph[vertex]:
+            if neighbor not in seen:
+                seen.add(neighbor)
+                queue.append(neighbor)
+
+    if seen != free:
+        raise AssertionError("Bridge-connected cycle exchange is not connected")
+
+    core_agents = list(range(1, k + 1))
+
+    free, starts, goals = apply_random_transform(
+        width,
+        height,
+        free,
+        starts,
+        goals,
+        rng,
+    )
+
+    return make_instance_dict(
+        instance_id=instance_id,
+        cls_name="bridge_connected_cycle_exchange",
+        width=width,
+        height=height,
+        free=free,
+        starts=starts,
+        goals=goals,
+        rep=rep,
+        seed=seed,
+        core_agents=core_agents,
+    )
+
+
+def make_partially_occupied_cycle_transposition(
+    width: int,
+    height: int,
+    k: int,
+    rng: random.Random,
+    instance_id: str,
+    rep: int,
+    seed: int,
+) -> dict:
+    """A cycle with one or two holes and an impossible adjacent transposition.
+
+    The cycle has k+1 vertices for odd k and k+2 vertices for even k, leaving
+    one or two empty vertices. The holes allow extensive motion, but agents
+    cannot overtake one another on a cycle, so their cyclic order is invariant.
+    Exchanging the goals of two adjacent agents is therefore infeasible.
+
+    Increasing k enlarges the cycle and keeps all k agents in the unsolvable
+    core rather than introducing separate distractors.
+    """
+    if k < 4:
+        raise ValueError(
+            "partially_occupied_cycle_transposition requires k >= 4"
+        )
+
+    cycle_length = k + 1 if k % 2 == 1 else k + 2
+
+    if cycle_length > 40:
+        raise ValueError(
+            "partially_occupied_cycle_transposition requires cycle length <= 40"
+        )
+
+    cycle = make_cycle_cells(width, height, cycle_length, rng)
+    free: Set[Vertex] = set(cycle)
+
+    occupied_cells = cycle[:k]
+    starts: Dict[int, Vertex] = {
+        agent + 1: cell
+        for agent, cell in enumerate(occupied_cells)
+    }
+    goals: Dict[int, Vertex] = dict(starts)
+
+    # Adjacent transposition violates the invariant cyclic ordering.
+    goals[1], goals[2] = goals[2], goals[1]
+
+    num_holes = cycle_length - k
+    if num_holes not in (1, 2):
+        raise AssertionError("Expected one or two empty cycle vertices")
+
+    core_agents = list(range(1, k + 1))
+
+    free, starts, goals = apply_random_transform(
+        width,
+        height,
+        free,
+        starts,
+        goals,
+        rng,
+    )
+
+    return make_instance_dict(
+        instance_id=instance_id,
+        cls_name="partially_occupied_cycle_transposition",
+        width=width,
+        height=height,
+        free=free,
+        starts=starts,
+        goals=goals,
+        rep=rep,
+        seed=seed,
+        core_agents=core_agents,
+    )
+
+
 # ============================================================
 # Generator dispatch
 # ============================================================
@@ -1804,8 +2475,23 @@ def generate_unsolvable_instance(
     if cls_name == "corridor_swap":
         return make_corridor_swap(width, height, k, rng, instance_id, rep, seed)
 
+    if cls_name == "bridge_connected_cycle_exchange":
+        return make_bridge_connected_cycle_exchange(
+            width, height, k, rng, instance_id, rep, seed
+        )
+
+    if cls_name == "partially_occupied_cycle_transposition":
+        return make_partially_occupied_cycle_transposition(
+            width, height, k, rng, instance_id, rep, seed
+        )
+
     if cls_name == "corridor_order_reversal":
         return make_corridor_order_reversal(width, height, k, rng, instance_id, rep, seed)
+
+    if cls_name == "bridge_connected_rotating_distractors":
+        return make_bridge_connected_rotating_distractors(
+            width, height, k, rng, instance_id, rep, seed
+        )
 
     if cls_name == "compressed_goal_single_inversion":
         return make_compressed_goal_single_inversion(
@@ -1851,6 +2537,17 @@ def generate_unsolvable_instance(
             instance_id=instance_id,
             rep=rep,
             seed=seed,
+        )
+
+
+    if cls_name == "localized_large_cycle_non_rotation":
+        return make_localized_large_cycle_non_rotation(
+            width, height, k, rng, instance_id, rep, seed
+        )
+
+    if cls_name == "cycle_leaf_direct_swap":
+        return make_cycle_leaf_direct_swap(
+            width, height, k, rng, instance_id, rep, seed
         )
 
     raise ValueError(f"Unknown unsolvable class: {cls_name}")
@@ -1937,6 +2634,30 @@ def run_algorithm(
         )
     elif algorithm_name == "CBS*":
         solver = CBSStar(
+            graph=graph,
+            starts=starts,
+            goals=goals,
+            objective="SOC",
+            max_runtime_sec=time_limit_sec,
+        )
+    elif algorithm_name == "CBS*v1":
+        solver = CBSStar1(
+            graph=graph,
+            starts=starts,
+            goals=goals,
+            objective="SOC",
+            max_runtime_sec=time_limit_sec,
+        )
+    elif algorithm_name == "CBS*v2":
+        solver = CBSStar2(
+            graph=graph,
+            starts=starts,
+            goals=goals,
+            objective="SOC",
+            max_runtime_sec=time_limit_sec,
+        )
+    elif algorithm_name == "CBS*v3":
+        solver = CBSStar3(
             graph=graph,
             starts=starts,
             goals=goals,
@@ -2137,6 +2858,20 @@ def save_detailed_results(results: List[dict], path: Path) -> None:
         writer.writerows(results)
 
 
+def median_ignore_none(values: List[Optional[float]]) -> Optional[float]:
+    values = sorted(v for v in values if v is not None)
+
+    if not values:
+        return None
+
+    midpoint = len(values) // 2
+
+    if len(values) % 2 == 1:
+        return values[midpoint]
+
+    return (values[midpoint - 1] + values[midpoint]) / 2
+
+
 def mean_ignore_none(values: List[Optional[float]]) -> Optional[float]:
     values = [
         v for v in values
@@ -2147,6 +2882,26 @@ def mean_ignore_none(values: List[Optional[float]]) -> Optional[float]:
         return None
 
     return sum(values) / len(values)
+
+
+def format_run_statuses(rows: List[dict]) -> str:
+    """Return every run status in repetition order for one algorithm.
+
+    Example:
+        rep0:status=no_solution; rep1:status=timeout
+    """
+    ordered_rows = sorted(
+        rows,
+        key=lambda row: (
+            row.get("rep", -1),
+            row.get("instance_id", ""),
+        ),
+    )
+
+    return "; ".join(
+        f"rep{row.get('rep', '?')}:status={row.get('status', 'unknown')}"
+        for row in ordered_rows
+    )
 
 
 def summarize_results(results: List[dict]) -> List[dict]:
@@ -2192,9 +2947,56 @@ def summarize_results(results: List[dict]) -> List[dict]:
             if r["algorithm"] == "ODrM*"
         ]
 
+        complete_by_instance = {
+            r["instance_id"]: r
+            for r in complete_rows
+        }
+        odrm_by_instance = {
+            r["instance_id"]: r
+            for r in odrm_star_rows
+        }
+
+        paired_ratios = []
+        cbs_star_wins = 0
+        odrm_star_wins = 0
+        ties = 0
+
+        for instance_id in sorted(
+            set(complete_by_instance).intersection(odrm_by_instance)
+        ):
+            cbs_row = complete_by_instance[instance_id]
+            odrm_row = odrm_by_instance[instance_id]
+            cbs_time = cbs_row.get("runtime_sec")
+            odrm_time = odrm_row.get("runtime_sec")
+
+            if cbs_time is None or odrm_time is None or cbs_time <= 0:
+                continue
+
+            ratio = odrm_time / cbs_time
+            paired_ratios.append(ratio)
+
+            if ratio > 1.05:
+                cbs_star_wins += 1
+            elif ratio < 1 / 1.05:
+                odrm_star_wins += 1
+            else:
+                ties += 1
+
         summary_rows.append({
             "unsolvable_class": cls_name,
             "k": k,
+            "CBS statuses": format_run_statuses(cbs_rows),
+            "CBS* statuses": format_run_statuses(complete_rows),
+            "LaCAM statuses": format_run_statuses(lacam_rows),
+            "LaCAM* statuses": format_run_statuses(lacam_star_rows),
+            "EPEA* statuses": format_run_statuses(epea_star_rows),
+            "ODrM* statuses": format_run_statuses(odrm_star_rows),
+            "ODrM*/CBS* median runtime ratio": median_ignore_none(paired_ratios),
+            "CBS* paired wins": cbs_star_wins,
+            "ODrM* paired wins": odrm_star_wins,
+            "paired ties": ties,
+            "CBS* timeouts": sum(r.get("status") == "timeout" for r in complete_rows),
+            "ODrM* timeouts": sum(r.get("status") == "timeout" for r in odrm_star_rows),
             "CBS runtime": mean_ignore_none(
                 [r["runtime_sec"] for r in cbs_rows]
             ),
@@ -2301,6 +3103,18 @@ def save_summary_results(results: List[dict], path: Path) -> None:
     fieldnames = [
         "unsolvable_class",
         "k",
+        "CBS statuses",
+        "CBS* statuses",
+        "LaCAM statuses",
+        "LaCAM* statuses",
+        "EPEA* statuses",
+        "ODrM* statuses",
+        "ODrM*/CBS* median runtime ratio",
+        "CBS* paired wins",
+        "ODrM* paired wins",
+        "paired ties",
+        "CBS* timeouts",
+        "ODrM* timeouts",
         "CBS runtime",
         "CBS nodes expanded",
         "CBS total expansions",
@@ -2361,11 +3175,11 @@ def main():
 
     parser.add_argument("--k_min", type=int, default=5)
     #parser.add_argument("--k_max", type=int, default=40)
-    parser.add_argument("--k_max", type=int, default=25)
+    parser.add_argument("--k_max", type=int, default=40)
     parser.add_argument("--k_step", type=int, default=5)
 
+    parser.add_argument("--reps", type=int, default=5)
     #parser.add_argument("--reps", type=int, default=10)
-    parser.add_argument("--reps", type=int, default=1)
     parser.add_argument("--seed", type=int, default=0)
 
     parser.add_argument("--time_limit", type=float, default=30.0)
@@ -2449,10 +3263,10 @@ def main():
                 if args.generate_only:
                     continue
 
-                for algorithm_name in [
-                    "CBS",
+                for algorithm_name in [                    
+                    #"CBS",
                     "CBS*",
-                    "LaCAM",
+                    #"LaCAM",
                     "LaCAM*",
                     "EPEA*",
                     "ODrM*",

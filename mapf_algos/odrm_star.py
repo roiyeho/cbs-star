@@ -1,56 +1,27 @@
 from __future__ import annotations
 
-"""Operator-Decomposition recursive M* (ODrM*) for classical MAPF.
+"""
+Python 3 adaptation of Glenn Wagner's public ODrM*/rM* implementation.
 
-This module provides a compact, dependency-free research implementation of
-ODrM*: recursive subdimensional expansion (rM*) combined with operator
-decomposition (OD).  The public interface and returned solution shape match the
-other solvers in this project::
+Original source:
+    https://github.com/gswagner/mstar_public/tree/master/python/mstar
 
-    {frozenset(all_agent_ids): [joint_config_0, joint_config_1, ...]}
+The ODrM* core below is derived from ``python/mstar/od_mstar.py``.  The
+surrounding graph-policy layer, public solver wrapper, deadline handling, and
+benchmark statistics were adapted for a generic adjacency-list MAPF framework.
 
-Joint configurations are ordered by sorted agent id. Waiting is added
-automatically, so graph self-loops are unnecessary.
-
-Algorithmic outline
--------------------
-* Every standard joint state stores a partition of the agents that have become
-  coupled through collisions.
-* Agents outside a coupled group follow an individual shortest-path policy.
-* Proper coupled groups follow a policy computed recursively by another ODrM*
-  search restricted to that group.
-* When every agent in the current recursive problem has become one group, the
-  search expands the full joint neighborhood.
-* Operator decomposition represents a joint move by intermediate A* nodes that
-  assign one agent action at a time. This avoids generating the full Cartesian
-  product in one operation.
-* Newly discovered collision groups are propagated backward through predecessor
-  links, causing affected standard states to be reopened.
-
-The implementation supports the same transition-cost conventions used by the
-other project solvers: ``objective='SOC'`` is sum-of-loss (an agent pays one per
-transition except a wait at its goal), and ``objective='makespan'`` charges one
-per complete joint timestep.
+Important: the upstream repository does not currently contain an explicit
+LICENSE file.  Keep this attribution notice with redistributed copies and
+consult the upstream author/repository before broader redistribution.
 """
 
+from bisect import bisect_left, bisect_right
 from collections import deque
-from dataclasses import dataclass, field
-from typing import (
-    Deque,
-    Dict,
-    FrozenSet,
-    Hashable,
-    List,
-    Optional,
-    Sequence,
-    Set,
-    Tuple,
-)
-
-import heapq
-import itertools
-import time
-
+from dataclasses import dataclass
+from typing import Dict, FrozenSet, Hashable, Iterable, List, Optional, Sequence, Set, Tuple
+import sys
+import time as timer
+import types
 
 Vertex = Hashable
 MetaAgent = FrozenSet[int]
@@ -58,62 +29,1615 @@ JointConfig = Tuple[Vertex, ...]
 JointPath = List[JointConfig]
 Solution = Dict[MetaAgent, JointPath]
 
-_INF = 10**18
-CollisionPartition = Tuple[FrozenSet[int], ...]
+MAX_COST = 10 ** 18
 
 
-class _SearchTimeout(RuntimeError):
-    """Internal exception used to stop all recursive searches."""
+class OutOfTimeError(Exception):
+    pass
 
 
-@dataclass(slots=True)
-class _StandardRecord:
-    config: JointConfig
-    g: int
-    h: int
-    parent: Optional[JointConfig]
-    collision_groups: CollisionPartition = tuple()
-    back_set: Set[JointConfig] = field(default_factory=set)
-    version: int = 0
-    expansion_count: int = 0
-
-    @property
-    def f(self) -> int:
-        return self.g + self.h
+class NoSolutionError(Exception):
+    pass
 
 
-@dataclass(frozen=True, slots=True)
-class _IntermediateNode:
-    """One operator-decomposition node for a partially assigned joint move."""
+def add_col_set_recursive(c1, c2):
+    c1 = list(c1)
+    c2 = list(c2)
+    while c1:
+        i = 0
+        found_overlap = False
+        while i < len(c2):
+            if not c2[i].isdisjoint(c1[-1]):
+                if c2[i].issuperset(c1[-1]):
+                    c1.pop()
+                    found_overlap = True
+                    break
+                temp = c2.pop(i)
+                c1.append(temp.union(c1.pop()))
+                found_overlap = True
+                break
+            i += 1
+        if not found_overlap:
+            c2.append(c1.pop())
+    return tuple(c2)
 
-    base_config: JointConfig
-    base_version: int
-    assigned: Tuple[Vertex, ...]
-    choices: Tuple[Tuple[Vertex, ...], ...]
-    component_of: Tuple[FrozenSet[int], ...]
-    fully_coupled: bool
-    g: int
-    h: int
 
-    @property
-    def f(self) -> int:
-        return self.g + self.h
+def add_col_set(c1, c2):
+    temp = frozenset()
+    if c2:
+        assert len(c2) == 1
+        temp = c2[0]
+    for group in c1:
+        temp = temp.union(group)
+    return () if not temp else (temp,)
+
+
+def col_set_add(c1, c2, recursive):
+    return add_col_set_recursive(c1, c2) if recursive else add_col_set(c1, c2)
+
+
+def effective_col_set(col_set, prev_col_set):
+    effective_set = []
+    prev_col_set = list(prev_col_set)
+    col_set = list(col_set)
+    while prev_col_set:
+        col_set_to_remove = []
+        j = 0
+        while j < len(col_set):
+            if col_set[j].issubset(prev_col_set[-1]):
+                col_set_to_remove.append(col_set.pop(j))
+            elif not col_set[j].isdisjoint(prev_col_set[-1]):
+                prev_col_set.pop()
+                col_set.extend(col_set_to_remove)
+                break
+            else:
+                j += 1
+        else:
+            effective_set.append(prev_col_set.pop())
+    effective_set.extend(col_set)
+    return tuple(effective_set)
+
+
+class _SortedCollection:
+    """Minimal Python-3 port of Wagner's SortedCollection dependency."""
+
+    def __init__(self, iterable=(), key=None):
+        self._given_key = key
+        self._key = (lambda x: x) if key is None else key
+        decorated = sorted((self._key(item), item) for item in iterable)
+        self._keys = [key_value for key_value, _ in decorated]
+        self._items = [item for _, item in decorated]
+
+    def __len__(self):
+        return len(self._items)
+
+    def insert(self, item):
+        key_value = self._key(item)
+        index = bisect_left(self._keys, key_value)
+        self._keys.insert(index, key_value)
+        self._items.insert(index, item)
+
+    def insert_right(self, item):
+        key_value = self._key(item)
+        index = bisect_right(self._keys, key_value)
+        self._keys.insert(index, key_value)
+        self._items.insert(index, item)
+
+    def consistent_pop(self):
+        cached_key = self._keys.pop()
+        value = self._items.pop()
+        return value, self._key(value) == cached_key
+
+
+SortedCollection = types.SimpleNamespace(SortedCollection=_SortedCollection)
+
+
+@dataclass
+class _GraphContext:
+    graph: Dict[Vertex, Tuple[Vertex, ...]]
+    reverse_graph: Dict[Vertex, Tuple[Vertex, ...]]
+    deadline: Optional[float]
+    stats: Dict[str, object]
+
+    def check_deadline(self) -> None:
+        if self.deadline is not None and timer.perf_counter() >= self.deadline:
+            raise OutOfTimeError()
+
+
+class _AdjacencyPolicy:
+    """Exact single-agent shortest-path policy for an adjacency-list graph."""
+
+    def __init__(self, context: _GraphContext, goal: Vertex, *, makespan: bool = False):
+        self.context = context
+        self.goal = goal
+        self.makespan = makespan
+        self.distances: Dict[Vertex, int] = {goal: 0}
+        queue = deque([goal])
+        while queue:
+            context.check_deadline()
+            vertex = queue.popleft()
+            context.stats["policy_expansions"] = int(context.stats.get("policy_expansions", 0)) + 1
+            for predecessor in context.reverse_graph.get(vertex, ()):
+                if predecessor in self.distances:
+                    continue
+                self.distances[predecessor] = self.distances[vertex] + 1
+                queue.append(predecessor)
+
+    def get_cost(self, config: Vertex) -> int:
+        self.context.check_deadline()
+        cost = self.distances.get(config)
+        if cost is None:
+            raise NoSolutionError(config)
+        return cost
+
+    def get_edge_cost(self, config1: Vertex, config2: Vertex) -> int:
+        if not self.makespan and config1 == self.goal and config2 == self.goal:
+            return 0
+        return 1
+
+    def get_step(self, config: Vertex) -> Vertex:
+        self.context.check_deadline()
+        if config == self.goal:
+            return config
+        current_cost = self.get_cost(config)
+        candidates = [
+            neighbor for neighbor in self.context.graph.get(config, ())
+            if self.distances.get(neighbor) == current_cost - 1
+        ]
+        if not candidates:
+            raise NoSolutionError(config)
+        candidates.sort(key=repr)
+        return candidates[0]
+
+    def get_neighbors(self, config: Vertex, opt: bool = False):
+        self.context.check_deadline()
+        neighbors = list(dict.fromkeys((config, *self.context.graph.get(config, ()))))
+        if not opt:
+            return neighbors
+        base = self.get_cost(config)
+        return [n for n in neighbors if self.distances.get(n, MAX_COST) + self.get_edge_cost(config, n) == base]
+
+    def get_graph_size(self, correct_for_size=True):
+        del correct_for_size
+        return len(self.distances)
+
+    def _offset_neighbors(self, config: Vertex):
+        base = self.get_cost(config)
+        result = {}
+        for neighbor in self.get_neighbors(config):
+            offset = self.get_edge_cost(config, neighbor) + self.get_cost(neighbor) - base
+            result.setdefault(offset, []).append((offset, neighbor))
+        return result
+
+    def get_offsets(self, config: Vertex):
+        return tuple(sorted(self._offset_neighbors(config)))
+
+    def get_offset_neighbors(self, config: Vertex, offset: int):
+        return self._offset_neighbors(config).get(offset, [])
+
+    def get_limited_offset_neighbors(self, config: Vertex, max_offset: int, min_offset: int = 0):
+        result = []
+        for offset, neighbors in sorted(self._offset_neighbors(config).items()):
+            if min_offset <= offset <= max_offset:
+                result.extend(neighbors)
+        return result
+
+
+class _EdgeChecker:
+    """Classical MAPF vertex and edge-swap collision checker."""
+
+    @staticmethod
+    def _adder(recursive):
+        return add_col_set_recursive if recursive else add_col_set
+
+    def col_check(self, state, recursive):
+        result = ()
+        adder = self._adder(recursive)
+        for i in range(len(state) - 1):
+            for j in range(i + 1, len(state)):
+                if state[i] == state[j]:
+                    result = adder((frozenset((i, j)),), result)
+        return result
+
+    def incremental_col_check(self, state, recursive):
+        if len(state) < 2:
+            return ()
+        result = ()
+        adder = self._adder(recursive)
+        j = len(state) - 1
+        for i in range(j):
+            if state[i] == state[j]:
+                result = adder((frozenset((i, j)),), result)
+        return result
+
+    def pass_through(self, state1, state2, recursive=False):
+        result = ()
+        adder = self._adder(recursive)
+        for i in range(len(state2) - 1):
+            for j in range(i + 1, len(state2)):
+                if state1[i] == state2[j] and state1[j] == state2[i] and state1[i] != state1[j]:
+                    result = adder((frozenset((i, j)),), result)
+        return result
+
+    cross_over = pass_through
+
+    def incremental_cross_over(self, state1, state2, recursive=False):
+        if len(state2) < 2:
+            return ()
+        result = ()
+        adder = self._adder(recursive)
+        j = len(state2) - 1
+        for i in range(j):
+            if state1[i] == state2[j] and state1[j] == state2[i] and state1[i] != state1[j]:
+                result = adder((frozenset((i, j)),), result)
+        return result
+
+
+def _astar_graph(context, goal=None, connect_8=False, diagonal_cost=False, makespan=False, wait_cost=0.0):
+    del connect_8, diagonal_cost, wait_cost
+    return _AdjacencyPolicy(context, goal, makespan=makespan)
+
+
+def _workspace_graph(context, goal=None, connect_8=False, road_rules=True):
+    del connect_8, road_rules
+    return _AdjacencyPolicy(context, goal, makespan=False)
+
+
+workspace_graph = types.SimpleNamespace(
+    MAX_COST=MAX_COST,
+    Edge_Checker=_EdgeChecker,
+    Astar_Graph=_astar_graph,
+    Workspace_Graph=_workspace_graph,
+    Networkx_Graph=_astar_graph,
+)
+
+
+def _stat_inc(stats: Dict[str, object], key: str, amount: int = 1) -> None:
+    stats[key] = int(stats.get(key, 0)) + amount
+
+
+def _stat_max(stats: Dict[str, object], key: str, value: int) -> None:
+    stats[key] = max(int(stats.get(key, 0)), value)
+
+
+def _account_open(stats: Dict[str, object], open_list) -> None:
+    _stat_max(stats, "max_open_size", len(open_list))
+
+
+MAX_COST = workspace_graph.MAX_COST
+PER_ROBOT_COST = 1  # Cost a robot accrues for not being at its goal position
+POSITION = 0
+MOVE_TUPLE = 1  # Tuple of destination coordinate tuples for each robot's move
+
+global_move_list = []  # Used for visualization
+
+
+def find_path(obs_map, init_pos, goals, recursive=True, inflation=1.0,
+              time_limit=5 * 60.0, astar=False, get_obj=False, connect_8=False,
+              full_space=False, return_memory=False, flood_fill_policy=False,
+              col_checker=None, epemstar=False, makespan=False,
+              col_set_memory=True):
+    """Finds a path in the specified obstacle environment from the
+    initial position to the goal.
+
+    obs_map           - obstacle map,  matrix with 0 for free,  1 for
+                        obstacle
+    init_pos          - ((x1, y1), (x2, y2), ...) coordinates of the
+                        initial state, should be tuples
+    goals             - ((x1, y1), (x2, y2), ...) coordinates of the goal
+                        should be tuples
+    recursive         - True for rM*,  false for basic M*
+    inflation         - factor by which the metric will be inflated
+    time_limit        - how long to run before raising an error
+                        (declaring timeout)
+    astar             - use basic A* instead of operator decomposition to
+                        search the graph produced by M* (i.e. run M* not
+                        ODM*)
+    get_obj           - Return the Od_Mstar instance used in path
+                        planning, default False
+    connect_8         - True (default) for 8 connected graph,  False for
+                        4 connected graph
+    full_space        - If True,  run pure A* or OD (depending on the
+                        astar flag) instead of subdimensional expansion.
+                        Default False
+    return_memory     - Returns information on memory useage.
+                        Default False
+    flood_fill_policy - compute policy with flood fill instead of
+                        resumable A*
+    col_checker       - Optional custom collision checker object,  used
+                        for searching non-grid graphs.  Default None
+    epemstar          - Use EPEA* to search the graph rather than A* or
+                        OD
+    makespan          - minimize makespan (time to solution),
+                        instead of minimizing time robots spend away
+                        from their robots
+    col_set_memory    - remember previous step collision set, intended
+                        to provide more efficient cached path
+                        utillization.  True by default
+    """
+    global global_move_list
+    if (col_checker is None or isinstance(col_checker,
+                                          workspace_graph.Edge_Checker)):
+        goals = tuple(map(tuple, goals))
+        init_pos = tuple(map(tuple, init_pos))
+    global_move_list = []
+    o = Od_Mstar(obs_map, goals, recursive=recursive, inflation=inflation,
+                 astar=astar, connect_8=connect_8, full_space=full_space,
+                 flood_fill_policy=flood_fill_policy, col_checker=col_checker,
+                 epeastar=epemstar, makespan=makespan,
+                 col_set_memory=col_set_memory)
+    # Need to make sure that the recursion limit is great enough to
+    # actually construct the path
+    longest = max([o.sub_search[(i, )].get_cost(init_pos[i])
+                   for i in range(len(init_pos))])
+    # Guess that the longest path will not be any longer than 5 times the
+    # longest individual robot path
+    sys.setrecursionlimit(max(sys.getrecursionlimit(), longest * 5 *
+                              len(init_pos)))
+    path = o.find_path(init_pos, time_limit=time_limit)
+    num_nodes = o.get_memory_useage(False)
+    corrected_mem = o.get_memory_useage(True)
+    if get_obj:
+        return path, o
+    if return_memory:
+        return path, num_nodes, corrected_mem
+    return path
+
+
+class Od_Mstar(object):
+    """Implements M* and rM* using operator decomposition instead of
+    basic M* as the base computation.
+
+    """
+    def __init__(self, obs_map, goals, recursive, sub_search=None,
+                 col_checker=None, rob_id=None, inflation=1.0,
+                 end_time=10 ** 15, connect_8=False, astar=False,
+                 full_space=False, flood_fill_policy=False, epeastar=False,
+                 offset_increment=1, makespan=False, col_set_memory=False,
+                 stats=None, depth=0, top_level=False):
+        """
+        obs_map           - obstacle map,  matrix with 0 for free,  1
+                            for obstacle
+        goals             - ((x1, y1), (x2, y2), ...) coordinates of the
+                            goal, should be tuples
+        recursive         - True for rM*, false for basic M*
+        sub_search        - Sub planners, should be None for the full
+                            configuration space
+        col_checker       - object to handle robot-robot collision
+                            checking.  Should implement the same
+                            interface as workspace_graph.Edge_Checker
+        rob_id            - maps local robot identity to full
+                            configuration space identity,  should be
+                            None for the full configuration space
+                            instance
+        inflation         - how much the metric should be inflated by
+        end_time          - when the search should be terminated
+        connect_8         - True for 8 connected graph,  False for 4
+                            connected graph
+        astar             - use basic A* instead of operator
+                            decomposition
+        full_space        - whether to perform a full configuration
+                            space search
+        flood_fill_policy - compute policy with flood fill instead of
+                            resumable A*
+        epeastar          - Uses EPEA* instead of OD or A* for graph
+                            search
+        offset_increment  - how much to increase the EPEA* offset after
+                            every expansion
+        makespan          - minimize makespan (time to solution),
+                            instead of minimizing time robots spend away
+                            from their robots
+        col_set_memory    - remember previous step collision set,
+                            intended to provide more efficient cached
+                            path utillization.  False by default
+        """
+        # visualize - turn on visualization code - DISABLED
+        self.obs_map = obs_map
+        self.recursive = recursive
+        self.sub_search = sub_search
+        # Stores the global ids of the robots in order of their position
+        # in coord
+        self.rob_id = rob_id
+        self.goals = goals
+        # Graph that holds the graph representing the joint configuration space
+        self.graph = {}
+        self.end_time = end_time
+        self.inflation = float(inflation)
+        self.connect_8 = connect_8
+        self.astar = astar
+        self.epeastar = epeastar
+        self.offset_increment = offset_increment
+        self._makespan = makespan
+
+        # Store some useful values
+        self.updated = 0
+        self.num_bots = len(goals)
+        # self.visualize = visualize
+        self.full_space = full_space
+        # Need a different key incorporating the offset for EPEM*
+        if self.epeastar:
+            self.open_list_key = lambda x: (-x.cost - x.h * self.inflation -
+                                            x.offset)
+        else:
+            self.open_list_key = lambda x: -x.cost - x.h * self.inflation
+        if self.rob_id is None:
+            self.rob_id = tuple(range(len(goals)))
+        self.col_checker = col_checker
+        if self.col_checker is None:
+            self.col_checker = workspace_graph.Edge_Checker()
+        self.flood_fill_policy = flood_fill_policy
+        # Making everything that can be immutable,  immutable
+        self._col_set_memory = col_set_memory
+        self._stats = stats if stats is not None else getattr(obs_map, "stats", {})
+        self._depth = depth
+        self._top_level = top_level
+        self._expanded_standard = set()
+        self.gen_policy_planners(sub_search, self.obs_map, self.goals)
+
+    def gen_policy_planners(self, sub_search, obs_map, goals):
+        """Creates the sub-planners and necessary policy keys.  This is
+        because pretty much every sub-planner I've made requires
+        adjusting the graph used to create the policies and passing
+        around dummy sub_searches
+
+        side effects to generate self.sub_search and self.policy_keys
+        """
+        self.policy_keys = tuple([(i, ) for i in self.rob_id])
+        self.sub_search = sub_search
+        if self.sub_search is None:
+            self.sub_search = {}
+            # Wrapping the robot number in a tuple so we can use the same
+            # structure for planners for compound robots
+            if self.flood_fill_policy:
+                for dex, key in enumerate(self.policy_keys):
+                    self.sub_search[key] = workspace_graph.Workspace_Graph(
+                        obs_map, goals[dex], connect_8=self.connect_8)
+            else:
+                for dex, key in enumerate(self.policy_keys):
+                    self.sub_search[key] = workspace_graph.Astar_Graph(
+                        obs_map, goals[dex], connect_8=self.connect_8,
+                        makespan=self._makespan)
+
+    def get_graph_size(self, correct_for_size=True):
+        """Returns the number of nodes in the current graph"""
+        if correct_for_size:
+            return len(self.graph) * len(self.rob_id)
+        return len(self.graph)
+
+    def get_memory_useage(self, correct_for_size=True):
+        """Returns the total number of nodes allocated in this planner
+        and any subplanners.
+        """
+        temp_sum = self.get_graph_size(correct_for_size)
+        for i in self.sub_search:
+            temp_sum += self.sub_search[i].get_graph_size()
+        return temp_sum
+
+    def reset(self):
+        """resets the map for later searches,  does not remove
+        forwards_pointer
+        """
+        self.updated += 1
+
+    def heuristic(self, coord, standard_node):
+        """Returns the heuristic value of the specified coordinate.
+
+        Does not handle inflation naturally so we can update the
+        heuristic properly
+
+        coord         - coordinate of the node at which to compute the
+                        heuristic
+        standard_node - whether this is a standard node
+        """
+        if standard_node:
+            cost = sum(self.sub_search[key].get_cost(coord[dex])
+                       for dex, key in enumerate(self.policy_keys))
+            # return self.inflation * cost
+            return cost
+        else:
+            # Compute heuristic for robots which have moved
+            cost = sum(self.sub_search[key].get_cost(coord[MOVE_TUPLE][dex])
+                       for dex, key in enumerate(
+                           self.policy_keys[:len(coord[MOVE_TUPLE])]))
+            # compute heuristic for robots which have not moved
+            cost += sum(self.sub_search[key].get_cost(
+                coord[POSITION][dex + len(coord[MOVE_TUPLE])])
+                for dex, key in enumerate(self.policy_keys[len(coord[
+                    MOVE_TUPLE]):]))
+            return cost
+
+    def pass_through(self, coord1, coord2):
+        """Tests for a collision during transition from coord 1 to coord
+        2.
+
+        coord1, coord2 - joint coordinates of multirobot system
+
+        returns:
+
+        collision set for the edge,  empty list if there are no
+        collisions
+        """
+        # return self.col_checker.pass_through(coord1, coord2, self.recursive)
+        return self.col_checker.cross_over(coord1, coord2, self.recursive)
+
+    def incremental_col_check(self, start_coord, new_coord):
+        """Performs an incremental collision check for new coord.
+
+        Assumes that the position of a single new robot has been added to
+        a list of coordinates of robots.  Checks whether adding this new
+        robot will lead to a collision.  Start coord is the joint state
+        before the action being built in new_coord,  and may contain more
+        robots than new_coord. counts on the implementation of the
+        incremental collision checks to be intelligent to avoid issues
+
+        start_coord - coordinate at which the system starts
+        new_coord   - coordinate to which the system moves
+
+        returns:
+
+        collision_set formed form the colliding robots during the move
+        """
+        col_set = self.col_checker.incremental_cross_over(
+            start_coord, new_coord, self.recursive)
+        if col_set:
+            return col_set
+        return self.col_checker.incremental_col_check(
+            new_coord, self.recursive)
+
+    def get_node(self, coord, standard_node):
+        """Returns the node at the specified coordinates.
+
+        Remember intermediate nodes are of the form
+        (base_coord, move_tuple)
+
+        coord         - coordinates of the node,  potentially an
+                        intermediate node
+        standard_node - whether this is a standard node or an
+                        intermediate node
+        """
+        if coord in self.graph:
+            # Node already exists.  reset if necessary
+            _stat_inc(self._stats, "duplicate_successors")
+            t_node = self.graph[coord]
+            t_node.reset(self.updated)
+            return t_node
+        # Need to instantiate the node
+        if standard_node:
+            col = self.col_checker.col_check(coord, self.recursive)
+        else:
+            # Only check for collisions between robots whose move has
+            # been determined
+            col = self.col_checker.col_check(coord[MOVE_TUPLE], self.recursive)
+        free = (len(col) == 0)
+        t_node = mstar_node(
+            coord, free, self.recursive, standard_node, stats=self._stats
+        )
+        # Cache the resultant col_set
+        t_node.col_set = col
+        t_node.updated = self.updated
+        t_node.h = self.heuristic(coord, standard_node)
+        # Add the node to the graph
+        self.graph[coord] = t_node
+        _stat_inc(self._stats, "explored")
+        if standard_node:
+            _stat_inc(self._stats, "generated_standard_states")
+            if self._top_level:
+                _stat_inc(self._stats, "top_level_generated_standard_states")
+        else:
+            _stat_inc(self._stats, "generated_intermediate_nodes")
+        return t_node
+
+    def get_step(self, init_pos, standard_node=True):
+        """Get the optimal step from init_pos.
+
+        Computes the entire optimal path if necessary, but preferentially
+        relying on the cached paths stored in mstar_node.forwards_ptr.
+
+        init_pos      - coordinate of the node to compute the step from
+        standard_node - standard_node whether init_pos represents a
+                        standard node
+
+        returns:
+
+        coordinate of the optimal step towards the goal
+        """
+        cur_node = self.get_node(init_pos, standard_node)
+        temp = cur_node.get_step()
+        if temp is not None:
+            _stat_inc(self._stats, "policy_cache_hits")
+            return temp
+        _stat_inc(self._stats, "policy_cache_misses")
+        # Use a zero time limit,  so the end time will not be modified
+        self.find_path(init_pos, time_limit=-1)
+        return cur_node.get_step()
+
+    def gen_init_nodes(self, init_pos):
+        """Generate the initial search nodes.
+
+        Potentially more than one node is generated, but in practice
+        will usually just one will be generated
+
+        init_pos - initial position
+
+        returns:
+
+        list of initial nodes
+        """
+        first = self.get_node(init_pos, True)
+        first.open = True
+        first.cost = 0
+        first.back_ptr = first
+        return [first]
+
+    def find_path(self, init_pos, time_limit=5 * 60):
+        """Finds a path from init_pos to the goal specified when self
+        was instantiated.
+
+        init_pos   - ((x1, y1), (x2, y2), ...) coordinates of initial
+                     position
+        time_limit - time allocated to find a solution.  Will raise an
+                     exception if a path cannot be found within this time
+                     period
+        """
+        self.reset()
+        _stat_inc(self._stats, "recursive_calls")
+        if not self._top_level:
+            _stat_inc(self._stats, "policy_searches")
+        _stat_max(self._stats, "max_recursion_depth", self._depth)
+        if time_limit > 0:
+            self.end_time = timer.perf_counter() + time_limit
+            # For replanning to work correctly, need to update the end
+            # time for all subplanners.  Otherwise, the end time of the
+            # subplanners will never be updated, so if you make a query
+            # more than the original time_limit seconds after the first
+            # query to this object, you will always get a timeout,
+            # regardless of the time limit used on the second query
+            for planner in self.sub_search.values():
+                if hasattr(planner, 'end_time'):
+                    planner.end_time = self.end_time
+
+        # Configure the goal node
+        goal_node = self.get_node(self.goals, True)
+        goal_node.forwards_ptr = goal_node
+        # Use the negation of the cost,  so SortedCollection will put the
+        # lowest value item at the right of its internal list
+        init_nodes = self.gen_init_nodes(init_pos)
+        open_list = SortedCollection.SortedCollection(
+            init_nodes, key=self.open_list_key
+        )
+        _stat_inc(self._stats, "open_pushes", len(init_nodes))
+        _account_open(self._stats, open_list)
+
+        while len(open_list) > 0:
+            if timer.perf_counter() > self.end_time:
+                raise OutOfTimeError(timer.perf_counter())
+            node, consistent = open_list.consistent_pop()
+            if not consistent:
+                _stat_inc(self._stats, "stale_open_entries")
+                continue
+            node.open = False
+            if self.solution_condition(node):
+                path = node.get_path()
+                return tuple(path)
+            self.expand(node, open_list)
+        raise NoSolutionError()
+
+    def solution_condition(self, node):
+        """Checks whether we have finished finding a path when node has
+        been reached
+
+        Checks whether node.forwards_ptr indicates that a path to the
+        goal has been found
+
+        node - node to check for indicating a path to the goal
+
+        returns:
+
+        True if goal has been reached or a cached path to the goal has
+        been reached, else False
+        """
+        if node.forwards_ptr is not None:
+            return True
+
+        return False
+
+    def expand(self, node, open_list):
+        """Handles the expansion of the given node and the addition of
+        its neighbors to the open list
+
+        node      - node to expand
+        open_list - open list used during the search
+        """
+        node.closed = True
+        _stat_inc(self._stats, "generator_calls")
+        if node.standard_node:
+            _stat_inc(self._stats, "standard_expansions")
+            if self._top_level:
+                _stat_inc(self._stats, "top_level_standard_expansions")
+            if node.coord not in self._expanded_standard:
+                self._expanded_standard.add(node.coord)
+                _stat_inc(self._stats, "unique_standard_states_expanded")
+            fully_coupled = (
+                len(node.col_set) == 1
+                and len(node.col_set[0]) == self.num_bots
+            )
+            if not node.col_set:
+                _stat_inc(self._stats, "decoupled_standard_expansions")
+            elif fully_coupled:
+                _stat_inc(self._stats, "full_joint_standard_expansions")
+            else:
+                _stat_inc(self._stats, "subdimensional_standard_expansions")
+        else:
+            _stat_inc(self._stats, "intermediate_expansions")
+            if self._top_level:
+                _stat_inc(self._stats, "top_level_intermediate_expansions")
+        # ASSUMES THAT get_neighbors HANDLES UPDATING NEIGHBOR COST,
+        # AND DOES NOT RETURN NEIGHBORS FOR WHICH THERE IS ALREADY A
+        # PATH AT LEAST AS GOOD
+        if self.recursive:
+            neighbors,  col_set = self.get_neighbors_recursive(node)
+        else:
+            neighbors,  col_set = self.get_neighbors_nonrecursive(node)
+
+        # node is the only element in the backpropagation sets of
+        # neighbors that has changed,  so we can backpropagate from here
+        old_col_set = node.col_set
+        if not self.full_space:
+            node.back_prop_col_set(col_set, open_list, epeastar=self.epeastar)
+        _stat_inc(self._stats, "successors_generated", len(neighbors))
+        for i in neighbors:
+            i.back_ptr = node
+            # Even if the node is already in the open list,  removing if
+            # from its old position (given by the old cost value) is too
+            # expensive, requiring an O(N) operation to delete.  Simply
+            # add the new value and reject the old copy (which will be
+            # marked as closed),  when you come to it
+            i.open = True
+            open_list.insert_right(i)
+            _stat_inc(self._stats, "open_pushes")
+            _account_open(self._stats, open_list)
+        if self.epeastar:
+            # if running epeastar
+            if old_col_set == node.col_set:
+                # If the collision set changed,  then adding the node
+                # back to the open list with properly updated collision
+                # set has been handled by the backprop function
+                node.offset += self.offset_increment
+                open_list.insert(node)
+                _stat_inc(self._stats, "open_pushes")
+                _account_open(self._stats, open_list)
+
+    def od_mstar_neighbors(self, node):
+        """Generates the free neighbors of the given node for the
+        non-recursive case, using operator decomposition
+
+        Also returns the associated collision set due to neighbors
+        which are non-free due to robot-robot collisions.  Only returns
+        nodes which can be most cheaply reached through node
+
+        node - node to determine neighbors
+
+        returns:
+
+        (neighbors, col_set)
+        neighbors - collision free neighbors which can most efficiently
+                    be reached from node
+        col_set   - collision set for neighbors which are not collision
+                    free
+        """
+        col_set = ()
+        if not node.free:
+            # Can't have an out neighbor for a node in collision
+            return col_set, node.col_set
+        rob_dex = 0  # Keeps track of the robot to move in this step
+
+        # split the coordinates into the start coordinate and the move
+        # list if the node is standard,  doing this so variables are
+        # initialized in  the preferred namespace,  which is probably not
+        # necessary
+        move_list = ()
+        start_coord = node.coord
+        if not node.standard_node:
+            start_coord = node.coord[POSITION]
+            move_list = node.coord[MOVE_TUPLE]
+            rob_dex = len(node.coord[MOVE_TUPLE])
+        if ((len(node.col_set) > 0 and rob_dex in node.col_set[0]) or
+                self.full_space):
+            # This robot is in the collision set,  so consider all
+            # possible neighbors
+            neighbors = self.sub_search[
+                self.policy_keys[rob_dex]].get_neighbors(start_coord[rob_dex])
+        else:
+            neighbors = [self.sub_search[self.policy_keys[rob_dex]].get_step(
+                start_coord[rob_dex])]
+        # check if this is the last robot to be moved
+        filled = (rob_dex == (self.num_bots - 1))
+
+        new_neighbors = []
+        # visualize_holder = []
+        for i in neighbors:
+            # Generate the move list with the new robot position
+            new_moves = list(move_list)
+            new_moves.append(i)
+            new_moves = tuple(new_moves)
+            # Check for collisions in the transition to the new
+            # position, only need to consider the robots in the move list
+            # pass through
+            pass_col = self.pass_through(start_coord[:rob_dex + 1], new_moves)
+            if len(pass_col) > 0:
+                # Have robot-robot collisions
+                _stat_inc(self._stats, "collision_prunes")
+                col_set = col_set_add(pass_col, col_set, self.recursive)
+                continue
+            # Need to branch on whether we have filled the move list
+            if filled:
+                # Generate a standard node.  Static collisions are found
+                # in self.get_node()
+                new_node = self.get_node(new_moves, True)
+            else:
+                # Generate an intermediate node
+                new_node = self.get_node((start_coord, new_moves), False)
+            if node not in new_node.back_prop_set:
+                new_node.back_prop_set.append(node)
+            # Always need to add the col_set of any vertex that we can
+            # actually reach,  as otherwise,  we would need to wait for
+            # another robot to collide downstream of the reached vertex
+            # before that vertex would back propagate its col_set
+            col_set = col_set_add(new_node.col_set, col_set, self.recursive)
+            if not new_node.free:
+                _stat_inc(self._stats, "collision_prunes")
+                continue
+            # Skip if closed
+            if new_node.closed:
+                continue
+            # Handle costs, which depends soely on the move list,
+            # function to allow for alternate cost functions
+            temp_cost = self.od_mstar_transition_cost(start_coord, node.cost,
+                                                      i, rob_dex)
+            if temp_cost >= new_node.cost:
+                continue
+            new_node.cost = temp_cost
+            new_neighbors.append(new_node)
+            # Set the intermediate nod's col_set equal to its parent,
+            # so later elements will actually be explored.  Not
+            # technically required but will cut back on thrashing
+            if not new_node.standard_node:
+                new_node.add_col_set(node.col_set)
+        return new_neighbors, col_set
+
+    def od_mstar_transition_cost(self, start_coord, prev_cost, neighbor,
+                                 rob_dex):
+        """Computes the transition cost for a single robot in od_mstar
+        neighbor generation
+
+        start_coord - base position of robots (prior to move assignment)
+        prev_cost   - cost of base node
+        neighbor    - proposed move assignmetn
+        rob_dex     - robot move is assigned to
+
+        returns:
+
+        cost of a single robot transitioning state
+        """
+        prev_cost += self.sub_search[self.policy_keys[rob_dex]].get_edge_cost(
+            start_coord[rob_dex], neighbor)
+        return prev_cost
+
+    def gen_epeastar_coords(self, node):
+        """Helper function for generating neighbors of a node using EPEA*
+
+        Uses a two step process. First the incremental costs are
+        computed, then the neighbors fitting those incremental costs.
+        More directly matches what was done in the EPEA* paper.  Performs
+        incremental collision checking during the generation of
+        neighbors,  to prune out as many invalid nodes as early as
+        possible
+
+        node - node for which to generate neighbors
+        """
+        adder = add_col_set
+        if self.recursive:
+            adder = add_col_set_recursive
+        offset = node.offset
+        coord = node.coord
+        if len(node.col_set) == 0:
+            # have empty collision set
+            new_coord = tuple(
+                self.sub_search[self.policy_keys[dex]].get_step(
+                    coord[dex]) for dex in range(self.num_bots))
+            pass_col = self.pass_through(coord, new_coord)
+            if pass_col:
+                return [], pass_col
+            col = self.col_checker.col_check(new_coord, self.recursive)
+            if col:
+                return [], col
+            return [new_coord], []
+        search_list = [(0, ())]
+        assert len(node.col_set) == 1
+        node_col = node.col_set[0]
+        for rob_dex in range(self.num_bots):
+            if rob_dex in node_col:
+                offsets = self.sub_search[
+                    self.policy_keys[rob_dex]].get_offsets(coord[rob_dex])
+            else:
+                offsets = (0, )
+            new_list = []
+            for cost, pos in search_list:
+                for off in offsets:
+                    if rob_dex < self.num_bots - 1:
+                        if off + cost <= offset:
+                            new_list.append((off + cost, pos + (off, )))
+                    elif off + cost == offset:
+                        # For the last robot,  only want to keep costs which
+                        # match perfectly
+                        new_list.append((off + cost, pos + (off, )))
+                search_list = new_list
+        neighbors = []
+        col_set = []
+        for offset, costs in search_list:
+            gen_list = [()]
+            for dex, c in enumerate(costs):
+                if dex in node_col:
+                    neib = (self.sub_search[
+                            self.policy_keys[dex]].get_offset_neighbors(
+                            coord[dex], c))
+                else:
+                    neib = ((0, self.sub_search[
+                        self.policy_keys[dex]].get_step(coord[dex])),)
+                new_list = []
+                for _, n in neib:
+                    for old in gen_list:
+                        new_coord = old + (n, )
+                        # Perform collision checking
+                        tcol = self.incremental_col_check(coord, new_coord)
+                        if tcol:
+                            col_set = adder(col_set, tcol)
+                            continue
+                        new_list.append(new_coord)
+                gen_list = new_list
+            neighbors.extend(gen_list)
+        return neighbors, col_set
+
+    def get_epeastar_neighbors(self, node):
+        """Generates the free neighbors of the given node for the
+        non-recursive case.
+
+        Also returns the associated collision set due to neighbors
+        which are non-free due to robot-robot collisions.  Only returns
+        nodes which can be most cheaply reached through node
+
+        node - node to be expanded
+
+        returns:
+        (neighbors, col_set)
+        neighbors - neighbors that can most be efficiently reached from
+                    node, that are collision free
+        col_set   - collisions incurred when trying to reach
+                    non-collision free nodes
+        """
+        if not node.free:
+            # Can't have an out neighbor for a node in collision
+            return [], node.col_set
+        start_coord = node.coord
+        neighbor_coords, col_set = self.gen_epeastar_coords(node)
+        neighbors = []
+        for i in neighbor_coords:
+            new_node = self.get_node(i, True)
+            if node not in new_node.back_prop_set:
+                new_node.back_prop_set.append(node)
+            if not new_node.free:
+                _stat_inc(self._stats, "collision_prunes")
+                continue
+            # update costs
+            if new_node.closed:
+                continue
+            t_cost = self.epeastar_transition_cost(start_coord, node.cost, i)
+            if t_cost < new_node.cost:
+                new_node.cost = t_cost
+                new_node.back_ptr = node
+                neighbors.append(new_node)
+        return neighbors, col_set
+
+    def epeastar_transition_cost(self, start_coord, prev_cost, new_coord):
+        """Computes the cost of a new node at the specified coordinates,
+        starting from the given position and cost
+
+        start_coord - node at which the system starts
+        prev_cost   - cost of the node at start_coord
+        new_coord   - destination node
+        """
+        for dex, (source, target) in enumerate(zip(start_coord, new_coord)):
+            prev_cost += self.sub_search[self.policy_keys[dex]].get_edge_cost(
+                source, target)
+        return prev_cost
+
+    def get_neighbors_nonrecursive(self, node):
+        """Generates neighbors using a non-recursive method.  Note that
+        collision sets will still be generated in the style specified by
+        self.recursive
+
+        node - node for which to generate neighbors
+        """
+        if self.astar:
+            return self.get_astar_neighbors(node)
+        elif self.epeastar:
+            return self.get_epeastar_neighbors(node)
+        return self.od_mstar_neighbors(node)
+
+    def create_sub_search(self, new_goals, rob_id):
+        """Creates a new instance of a subsearch for recursive search
+
+        new_goals - goals for the subset of the robots
+        rob_ids   - ids of the robots involved in the subsearch
+
+        returns:
+
+        new OD_Mstar instance to perform search for the specified subset
+        of robots"""
+        return Od_Mstar(self.obs_map, new_goals, self.recursive,
+                        sub_search=self.sub_search,
+                        col_checker=self.col_checker, rob_id=rob_id,
+                        inflation=self.inflation,
+                        end_time=self.end_time, connect_8=self.connect_8,
+                        astar=self.astar, full_space=self.full_space,
+                        epeastar=self.epeastar, makespan=self._makespan,
+                        col_set_memory=self._col_set_memory,
+                        stats=self._stats, depth=self._depth + 1,
+                        top_level=False)
+
+    def get_subplanner_keys(self, col_set):
+        """Returns keys to subplanners required for planning for some
+        subset of robots.
+
+        col_set - collision set to be solved
+
+        returns:
+
+        keys for the necessary subplanners in self.sub_search
+        """
+        # Convert the collision sets into the global indicies,  and
+        # convert to tuples.  Assumes self.rob_id is sorted
+        global_col = [tuple(self.rob_id[x] for x in y) for y in col_set]
+        # generate the sub planners,  if necessary
+        for dex, gc in enumerate(global_col):
+            if gc not in self.sub_search:
+                _stat_inc(self._stats, "policy_cache_misses")
+                t_goals = tuple([self.goals[k] for k in col_set[dex]])
+                self.sub_search[gc] = self.create_sub_search(t_goals, gc)
+            else:
+                _stat_inc(self._stats, "policy_cache_hits")
+        return global_col
+
+    def get_neighbors_recursive(self, node):
+        """Get the neighbors of node for recursive M*.
+
+        Uses operator decomposition style expansion when necessary,  may
+        fail when called on an intermediate node
+
+        node - node for which to generate neighbors
+
+
+        returns:
+        (neighbors, col_set)
+        neighbors - list of coordinates for neighboring, reachable
+                    nodes
+        col_set   - collisions generated by trying to transition to
+                    non-reachable neighbors
+        """
+        # Handle collision set memory if necessary
+        # use_memory = False
+        if self._col_set_memory:
+            col_set = effective_col_set(node.col_set, node.prev_col_set)
+            effective_set = col_set
+            # if set(col_set) != set(node.col_set):
+            #     # using memory
+            #     use_memory = True
+            # Sort the collision set,  which also converts them into
+            # lists
+            col_set = list(map(sorted, col_set))
+        else:
+            # Sort the collision set,  which also converts them into lists
+            col_set = list(map(sorted, node.col_set))
+        # Use standard operator decomposition,  if appropriate
+        if len(col_set) == 1 and len(col_set[0]) == self.num_bots:
+            # At base of recursion case
+            return self.get_neighbors_nonrecursive(node)
+        start_coord = node.coord
+        if not node.standard_node:
+            assert False
+        # Generate subplanners for new coupled groups of robots and get
+        # their sub_search keys
+        coupled_keys = self.get_subplanner_keys(col_set)
+        # Generate the individually optimal step
+        new_coord = [self.sub_search[self.policy_keys[i]].get_step(
+            start_coord[i]) for i in range(self.num_bots)]
+        # Iterate over the colliding sets of robots,  and integrate the
+        # results of the sup planning for each set
+        for i in range(len(col_set)):
+            # if use_memory and frozenset(col_set[i]) in node.prev_col_set:
+                # assert self.sub_search[
+                #     coupled_keys[i]].graph[
+                #         tuple([start_coord[j]
+                #                for j in col_set[i]])].forwards_ptr != None
+            try:
+                new_step = self.sub_search[coupled_keys[i]].get_step(
+                    tuple([start_coord[j] for j in col_set[i]]))
+            except NoSolutionError:
+                # Can't get to the goal from here
+                return [], []
+            # Copy the step into position
+            for j in range(len(col_set[i])):
+                new_coord[col_set[i][j]] = new_step[j]
+
+        new_coord = tuple(new_coord)
+        # process the neighbor
+        pass_col = self.pass_through(start_coord, new_coord)
+        if len(pass_col) > 0:
+            # Have collisions before reaching node
+            _stat_inc(self._stats, "collision_prunes")
+            return [], pass_col
+        new_node = self.get_node(new_coord, True)
+        if node not in new_node.back_prop_set:
+            new_node.back_prop_set.append(node)
+        if not new_node.free:
+            return [],  new_node.col_set
+        # Skip if closed
+        if new_node.closed:
+            return [],  new_node.col_set
+        # Compute the costs. THIS MAY NOT WORK IF node IS AN INTERMEDIATE
+        # NODE
+        t_cost = self.get_node(start_coord, True).cost
+        t_cost = self.od_rmstar_transition_cost(start_coord, t_cost,
+                                                new_node.coord)
+        if t_cost < new_node.cost:
+            new_node.cost = t_cost
+            if self._col_set_memory:
+                new_node.prev_col_set = effective_set
+            return [new_node], new_node.col_set
+        return [], new_node.col_set
+
+    def od_rmstar_transition_cost(self, start_coord, prev_cost, new_coord):
+        """Computes the transition cost for a single robot in od_rmstar
+        neighbor generation
+
+        start_coord - base position of robots (prior to move assignment)
+        prev_cost   - cost of base node
+        new_coord    - proposed move assignmetn
+
+        returns:
+
+        total cost of reaching new_coord via start_coord
+        """
+        for dex, (source, target) in enumerate(zip(start_coord, new_coord)):
+            prev_cost += self.sub_search[self.policy_keys[dex]].get_edge_cost(
+                source, target)
+        return prev_cost
+
+    def alt_get_astar_neighbors(self, node):
+        """Gets neighbors of a specified node using the standard A*
+        approach.
+
+
+        assumes working with standard nodes
+
+        node - node for which to generate neighbors
+
+        returns:
+        (neighbors, col_set)
+        neighbors - coordinates of collision free neighboring nodes
+        col_set   - collisions resulting from trying to reach
+                    non-collision free neighbors
+        """
+        start_coord = node.coord
+        # Generate the individually optimal setp
+        base_coord = [self.sub_search[self.policy_keys[i]].get_step(
+            start_coord[i]) for i in range(self.num_bots)]
+        old_coords = [base_coord]
+        assert len(node.col_set) <= 1
+        to_explore = node.col_set
+        if self.full_space:
+            to_explore = [range(self.num_bots)]
+        for i in to_explore:
+            for bot in i:
+                new_coords = []
+                neighbors = self.sub_search[self.policy_keys[bot]]\
+                                .get_neighbors(start_coord[bot])
+                for neigh in neighbors:
+                    for k in old_coords:
+                        temp = k[:]
+                        temp[bot] = neigh
+                        new_coords.append(temp)
+                old_coords = new_coords
+        col_set = []
+        neighbors = []
+        old_coords = list(map(tuple, old_coords))
+        for i in old_coords:
+            # Check if we can get there
+            pass_col = self.pass_through(start_coord, i)
+            if len(pass_col) > 0:
+                col_set = col_set_add(pass_col, col_set, self.recursive)
+                continue
+            new_node = self.get_node(i, True)
+            col_set = col_set_add(new_node.col_set, col_set, self.recursive)
+            if node not in new_node.back_prop_set:
+                new_node.back_prop_set.append(node)
+            if not new_node.free:
+                _stat_inc(self._stats, "collision_prunes")
+                continue
+            # update costs
+            if new_node.closed:
+                continue
+            t_cost = node.cost
+            for j in range(len(start_coord)):
+                t_cost += self.sub_search[self.policy_keys[j]].get_edge_cost(
+                    start_coord[i], new_node.coord[j])
+            if t_cost < new_node.cost:
+                new_node.cost = t_cost
+                new_node.back_ptr = node
+                neighbors.append(new_node)
+        return neighbors, col_set
+
+    def get_astar_neighbors(self, node):
+        """Gets neighbors of a specified node using the standard A*
+        approach,
+
+        assumes working with standard nodes
+
+        node - node for which to generate neighbors
+
+        returns:
+        (neighbors, col_set)
+        neighbors - coordinates of collision free neighboring nodes
+        col_set   - collisions resulting from trying to reach
+                    non-collision free neighbors
+        """
+        start_coord = node.coord
+        # Generate the individually optimal setp
+        base_coord = [self.sub_search[self.policy_keys[i]].get_step(
+            start_coord[i]) for i in range(self.num_bots)]
+        old_coords = [base_coord]
+        assert len(node.col_set) <= 1
+        to_explore = node.col_set
+        if self.full_space:
+            to_explore = [range(self.num_bots)]
+        for i in to_explore:
+            for bot in i:
+                new_coords = []
+                neighbors = self.sub_search[self.policy_keys[bot]]\
+                                .get_neighbors(start_coord[bot])
+                for neigh in neighbors:
+                    for k in old_coords:
+                        temp = k[:]
+                        temp[bot] = neigh
+                        new_coords.append(temp)
+                old_coords = new_coords
+        col_set = []
+        neighbors = []
+        old_coords = list(map(tuple, old_coords))
+        for i in old_coords:
+            # First check if this path is relevant.  I.e. if there is already a
+            # better path to the node,  then the search will never try to use
+            # that route,  so we don't need to consider collisions
+            new_node = self.get_node(i, True)
+            if node.free:
+                t_cost = node.cost
+                for j in range(len(start_coord)):
+                    t_cost += self.sub_search[
+                        self.policy_keys[j]].get_edge_cost(start_coord[j],
+                                                           i[j])
+                if t_cost >= new_node.cost:
+                    continue
+            # Check if we can get there
+            pass_col = self.pass_through(start_coord, i)
+            if len(pass_col) > 0:
+                col_set = col_set_add(pass_col, col_set, self.recursive)
+                continue
+            new_node = self.get_node(i, True)
+            col_set = col_set_add(new_node.col_set, col_set, self.recursive)
+            if node not in new_node.back_prop_set:
+                new_node.back_prop_set.append(node)
+            if not new_node.free:
+                _stat_inc(self._stats, "collision_prunes")
+                continue
+            # update costs
+            if new_node.closed:
+                continue
+            if t_cost < new_node.cost:
+                new_node.cost = t_cost
+                new_node.back_ptr = node
+                neighbors.append(new_node)
+        return neighbors, col_set
+
+
+class mstar_node(object):
+    """Holds the data needed for a single node in operator decomposition
+    m* coord should be a tuple of tuples.  Standard nodes have
+    coordinates of the form ((x1, y1), (x2, y2), ...),  while
+    intermediate nodes have coordinates of the form (((x1, y1), ...),
+    move_tuple)
+    """
+
+    __slots__ = ['free', 'coord', 'updated', 'open', 'closed', 'standard_node',
+                 'h', 'cost', 'back_ptr', 'back_prop_set', 'col_set',
+                 'recursive', 'forwards_ptr', 'assignment', 'colset_changed',
+                 'offset', 'prev_col_set', '_stats']
+
+    def __init__(self, coord, free, recursive, standard_node, back_ptr=None,
+                 forwards_ptr=None, stats=None):
+        """Constructor for mstar_node
+
+        Assumes the col_set is empty by default
+
+        coord         - tuple giving coordinates,  may store partial
+                        moves if not standard node
+        free          - part of the free configuration space
+        standard_node - represents a standard node,  and not a partial
+                        move
+        back_ptr      - pointer to best node to get to self
+        forwards_ptr  - pointer along the best path to the goal
+        """
+        self.free = free
+        self.coord = coord
+        self._stats = stats if stats is not None else {}
+        self.updated = -1
+        # Whether already in the open list
+        self.open = False
+
+        # Whether this has been expanded.  Note that a node can be added
+        # back to the open list after it has been expanded,  but will
+        # still be marked as closed.  It cannot have its cost changed,
+        # but it can add neighbors, but not be added as a neighbor
+        self.closed = False
+        self.standard_node = standard_node
+        # Heuristic cost to go,  None to ensure it will be properly
+        # calculated
+        self.h = None
+        # Cost to reach
+        self.cost = MAX_COST
+
+        # Optimal way to reach this node.  Point to self to indicate the
+        # initial position
+        self.back_ptr = back_ptr
+        self.back_prop_set = []  # Ways found to reach this node
+        self.col_set = ()
+        # store the collision set of back_ptr when the path from
+        # back_ptr to self was first found.  Used for hopefully more
+        # efficient cached path access
+        self.prev_col_set = ()
+        self.recursive = recursive
+
+        # Keeps track of solutions that have already been found,
+        # replace forwards_tree.  Denote the goal node by pointing
+        # forwards_ptr
+        # to itself
+        self.forwards_ptr = forwards_ptr
+        self.assignment = None  # Used for multiassignment mstar
+
+        # Used to track whether new assignments need to be generated for
+        # MURTY  mstar
+        self.colset_changed = False
+        # Tracks current offset for multiple re-expansion a la EPEA*
+        self.offset = 0
+
+    def reset(self, t):
+        """Resets if t > last update time"""
+        if t > self.updated:
+            self.updated = t
+            self.open = False
+            self.closed = False
+            self.cost = MAX_COST
+            self.back_ptr = None
+            self.back_prop_set = []
+            self.offset = 0
+
+    def get_path(self):
+        """Gets the path passing through path to the goal,  assumes that
+        self is either the goal node,  or a node connected to the goal
+        node through forwards_pointers
+        """
+        path = self.backtrack_path()
+        return self.forwards_extend_path(path)
+
+    def backtrack_path(self, path=None, prev=None):
+        """Finds the path that leads up to this node,  updating
+        forwards_ptr so that we can recover this path quickly,  only
+        returns standard nodes
+
+        path - current reconstructed path for use in recusion, must
+               start as None
+        prev - pointer to the last node visited by backtrack_path, used
+               to update forwards_ptr to record the best paths to the
+               goal
+        """
+        if path is None:
+            path = []
+        if prev is not None:
+            self.forwards_ptr = prev
+            if isinstance(self.h, tuple):
+                # Needed for constrained od_mstar,  and don't feel like
+                # coming up with a better solution for now
+                self.h = (prev.h[0] + prev.cost[0] - self.cost[0], self.h[1])
+            else:
+                self.h = prev.h + (prev.cost - self.cost)
+        if self.standard_node:
+            assert self.coord not in path
+            path.insert(0, self.coord)
+        if self.back_ptr == self:
+            # Done so that it cannot terminate on a node that wasn't
+            # properly initialized
+            return path
+        return self.back_ptr.backtrack_path(path, self)
+
+    def forwards_extend_path(self, path):
+        """Extends the path from self to the goal node,  following
+        forwards pointers,  only includes standard nodes
+
+        path - current path to extend towards the goal, as list of joint
+               configuration space coordinates
+        """
+        if self.forwards_ptr == self:
+            return path
+        if self.forwards_ptr.standard_node:
+            path.append(self.forwards_ptr.coord)
+        return self.forwards_ptr.forwards_extend_path(path)
+
+    def add_col_set(self, c):
+        """Adds the contents of c to self.col_set.
+
+        c - collision set to add to the current node's collision set
+
+        returns:
+
+        True if modifications were made, else False
+        """
+        if len(c) == 0:
+            return False
+        if self.recursive:
+            temp = add_col_set_recursive(c, self.col_set)
+        else:
+            temp = add_col_set(c, self.col_set)
+        modified = (temp != self.col_set)
+        if modified:
+            self.col_set = temp
+            return True
+        return False
+
+    def back_prop_col_set(self, new_col, open_list, epeastar=False):
+        """Propagates the collision dependencies found by its children
+        to the parent,  which adds any new dependencies to this col_set
+
+        new_col   - the new collision set to add
+        open_list - the open list to which nodes with changed collisoin
+                    sets are added,  assumed to be a SortedCollection
+        """
+        _stat_inc(self._stats, "backprop_calls")
+        further = self.add_col_set(new_col)
+        if further:
+            _stat_inc(self._stats, "collision_group_updates")
+            _stat_inc(self._stats, "backpropagated_records")
+            _stat_max(
+                self._stats,
+                "max_collision_group_size",
+                max((len(group) for group in self.col_set), default=0),
+            )
+            self.colset_changed = True
+            if not self.open:
+                # assert self.closed
+                self.open = True
+                # self.closed = False
+                self.offset = 0
+
+                # Inserting to the left of any node with the same key
+                # value,  to encourage exploring closer to the collison
+                open_list.insert(self)
+                _stat_inc(self._stats, "open_pushes")
+                _stat_inc(self._stats, "reopened")
+                _account_open(self._stats, open_list)
+            elif epeastar and self.offset != 0:
+                # Need to reset the offset and reinsert to allow a path
+                # to be found even if the node is already in the open
+                # list
+                self.offset = 0
+                # Inserting to the left of any node with the same key
+                # value, to encourage exploring closer to the collison
+                open_list.insert(self)
+                _stat_inc(self._stats, "open_pushes")
+                _account_open(self._stats, open_list)
+            for j in self.back_prop_set:
+                j.back_prop_col_set(self.col_set, open_list, epeastar=epeastar)
+
+    def get_step(self):
+        """Returns the coordinate of the next standard node in the path,
+
+        returns:
+
+        None if no such thing
+        """
+        if self.forwards_ptr is None:
+            return None
+        if self.forwards_ptr.standard_node:
+            return self.forwards_ptr.coord
+        else:
+            return self.forwards_ptr.get_step()
+
+
+def individually_optimal_paths(obs_map, init_pos, goals):
+    """Returns the individually optimal paths for a system"""
+
+    path = []
+    for i in range(len(init_pos)):
+        path.append(find_path(obs_map, [init_pos[i]], [goals[i]]))
+    # Need to convert to full space
+    max_length = max(map(len, path))
+    for i in path:
+        while len(i) < max_length:
+            i.append(i[-1])
+    jpath = []
+    for i in range(max_length):
+        temp = []
+        for j in path:
+            temp.append(j[i][0])
+        jpath.append(temp)
+    return jpath
+
+
+def find_path_limited_graph(obs_map, init_pos, goals, recursive=True,
+                            inflation=1.0, time_limit=5 * 60.0, astar=False,
+                            get_obj=False, connect_8=False, full_space=False,
+                            return_memory=False, flood_fill_policy=False,
+                            pruning_passes=5):
+    global global_move_list
+    global_move_list = []
+    o = Od_Mstar(obs_map, goals, recursive=recursive, inflation=inflation,
+                 astar=astar, connect_8=connect_8, full_space=full_space,
+                 flood_fill_policy=flood_fill_policy)
+    import prune_graph
+    G = prune_graph.to_networkx_graph(obs_map)
+    for i in range(pruning_passes):
+        G = prune_graph.prune_opposing_edge(G, num_edges=5)
+    # Replace the individual policies with limited graphs
+    for i in range(len(o.goals)):
+        o.sub_search[(i, )] = workspace_graph.Networkx_Graph(
+            obs_map, goals[i], graph=G, connect_8=connect_8)
+    # Need to make sure that the recursion limit is great enough to
+    # actually construct the path
+    longest = max([o.sub_search[(i, )].get_cost(init_pos[i])
+                   for i in range(len(init_pos))])
+    # Guess that the longest path will not be any longer than 5 times the
+    # longest individual robot path
+    sys.setrecursionlimit(max(sys.getrecursionlimit(), longest * 5 *
+                              len(init_pos)))
+    path = o.find_path(init_pos, time_limit=time_limit)
+    num_nodes = o.get_memory_useage(False)
+    corrected_mem = o.get_memory_useage(True)
+    if get_obj:
+        return path, o
+    # if visualize:
+    #     return path,  global_move_list
+    if return_memory:
+        return path, num_nodes, corrected_mem
+    return path
 
 
 class ODrMStar:
-    """Optimal and complete ODrM* solver for finite unweighted MAPF graphs.
+    """Wagner-derived optimal ODrM* adapter for generic unweighted graphs.
 
-    Parameters
-    ----------
-    graph:
-        Adjacency list. Waiting is added automatically.
-    starts, goals:
-        Maps from integer agent ids to vertices. They must have identical keys.
-    objective:
-        ``'SOC'`` / ``'sum_of_loss'`` or ``'makespan'``.
-    max_runtime_sec:
-        Optional wall-clock limit shared by all recursive subsearches.
+    The search core is a Python-3 adaptation of Glenn Wagner's public
+    ``python/mstar/od_mstar.py`` implementation.  The public interface matches
+    the other solvers in this project::
+
+        solver = ODrMStar(graph, starts, goals, objective="SOC",
+                          max_runtime_sec=30.0)
+        solution, info = solver.solve()
+
+    ``final_cost`` follows Wagner's original sum-of-loss convention: every
+    transition costs one per agent except a goal-to-same-goal wait, which costs
+    zero.  ``permanent_arrival_soc`` is also reported for comparison with the
+    stronger permanent-arrival definition used by CBS-Star.
     """
+
+    SOURCE_REPOSITORY = "https://github.com/gswagner/mstar_public"
+    SOURCE_FILE = "python/mstar/od_mstar.py"
 
     def __init__(
         self,
@@ -122,26 +1646,27 @@ class ODrMStar:
         goals: Dict[int, Vertex],
         objective: str = "SOC",
         max_runtime_sec: Optional[float] = None,
+        *,
+        col_set_memory: bool = True,
     ) -> None:
         self.objective = self._normalize_objective(objective)
-        self.max_runtime_sec = max_runtime_sec
-
-        if max_runtime_sec is not None and max_runtime_sec < 0:
-            raise ValueError("max_runtime_sec must be nonnegative or None")
+        if self.objective != "sum_of_loss":
+            raise ValueError(
+                "This Wagner-derived adapter currently exposes only SOC."
+            )
+        if max_runtime_sec is not None and max_runtime_sec <= 0:
+            raise ValueError("max_runtime_sec must be positive or None")
+        if set(starts) != set(goals):
+            raise ValueError(
+                "starts and goals must contain exactly the same agent IDs"
+            )
 
         self.starts = dict(starts)
         self.goals = dict(goals)
-        if set(self.starts) != set(self.goals):
-            raise ValueError("starts and goals must contain exactly the same agent ids")
-
-        self.agents: Tuple[int, ...] = tuple(sorted(self.starts))
+        self.agents = tuple(sorted(self.starts))
         self.num_agents = len(self.agents)
-        self._global_index = {agent: i for i, agent in enumerate(self.agents)}
-
-        if len(set(self.starts.values())) != len(self.starts):
-            raise ValueError("MAPF requires distinct start vertices")
-        if len(set(self.goals.values())) != len(self.goals):
-            raise ValueError("This implementation assumes distinct goal vertices")
+        self.max_runtime_sec = max_runtime_sec
+        self.col_set_memory = col_set_memory
 
         vertices: Set[Vertex] = set(graph)
         for neighbors in graph.values():
@@ -149,61 +1674,75 @@ class ODrMStar:
         vertices.update(self.starts.values())
         vertices.update(self.goals.values())
 
-        self.graph: Dict[Vertex, List[Vertex]] = {}
+        self.graph: Dict[Vertex, Tuple[Vertex, ...]] = {}
         for vertex in vertices:
-            seen: Set[Vertex] = set()
-            normalized: List[Vertex] = []
-            for neighbor in graph.get(vertex, []):
-                if neighbor == vertex or neighbor in seen:
-                    continue
-                seen.add(neighbor)
-                normalized.append(neighbor)
-            self.graph[vertex] = normalized
+            neighbors = tuple(dict.fromkeys(graph.get(vertex, ())))
+            self.graph[vertex] = neighbors
 
-        self.start_config: JointConfig = tuple(self.starts[a] for a in self.agents)
-        self.goal_config: JointConfig = tuple(self.goals[a] for a in self.agents)
+        if len(set(self.starts.values())) != len(self.starts):
+            raise ValueError("Agent starts must be distinct")
+        if len(set(self.goals.values())) != len(self.goals):
+            raise ValueError("Agent goals must be distinct")
 
-        self.reverse_graph = self._build_reverse_graph()
-        self.dist_to_goal: List[Dict[Vertex, int]] = [
-            self._compute_distances_to_goal(self.goal_config[i])
-            for i in range(self.num_agents)
-        ]
+        for agent in self.agents:
+            if self.starts[agent] not in self.graph:
+                raise ValueError(f"Start of agent {agent} is not in the graph")
+            if self.goals[agent] not in self.graph:
+                raise ValueError(f"Goal of agent {agent} is not in the graph")
 
-        self._deadline: Optional[float] = None
-        self._policy_cache: Dict[
-            Tuple[Tuple[int, ...], JointConfig], Optional[JointPath]
-        ] = {}
+        reverse: Dict[Vertex, List[Vertex]] = {
+            vertex: [] for vertex in self.graph
+        }
+        for source, neighbors in self.graph.items():
+            for target in neighbors:
+                reverse.setdefault(target, []).append(source)
+        self.reverse_graph: Dict[Vertex, Tuple[Vertex, ...]] = {
+            vertex: tuple(predecessors)
+            for vertex, predecessors in reverse.items()
+        }
 
-    # ------------------------------------------------------------------
-    # Public interface
-    # ------------------------------------------------------------------
-
-    def solve(self, verbose: bool = False) -> Tuple[Optional[Solution], Dict[str, object]]:
-        start_time = time.perf_counter()
-        self._deadline = (
-            start_time + self.max_runtime_sec
-            if self.max_runtime_sec is not None
-            else None
+        self.start_config: JointConfig = tuple(
+            self.starts[agent] for agent in self.agents
         )
-        self._policy_cache.clear()
+        self.goal_config: JointConfig = tuple(
+            self.goals[agent] for agent in self.agents
+        )
 
-        stats: Dict[str, object] = {
+    @staticmethod
+    def _normalize_objective(value: str) -> str:
+        key = value.strip().lower().replace("-", "_").replace(" ", "_")
+        if key in {
+            "soc",
+            "sum_of_costs",
+            "sum_of_cost",
+            "sum_of_loss",
+            "sol",
+            "loss",
+        }:
+            return "sum_of_loss"
+        if key in {"makespan", "mksp"}:
+            return "makespan"
+        raise ValueError("objective must be SOC/sum_of_costs")
+
+    @staticmethod
+    def _initial_stats() -> Dict[str, object]:
+        return {
             "status": "running",
-            "algorithm": "odrm_star",
-            "objective": self.objective,
+            "algorithm": "odrm_star_wagner_python_adapter",
+            "objective": "sum_of_loss",
+            "cost_semantics": "goal_wait_zero_per_transition",
+            "source_repository": ODrMStar.SOURCE_REPOSITORY,
+            "source_file": ODrMStar.SOURCE_FILE,
             "optimal": False,
             "timed_out": False,
-            # Search-node expansions across the top-level search and every
-            # recursive policy search.
             "standard_expansions": 0,
             "intermediate_expansions": 0,
-            "state_expansions": 0,  # alias for standard_expansions
+            "state_expansions": 0,
             "high_level_iterations": 0,
             "total_expansions": 0,
             "top_level_standard_expansions": 0,
             "top_level_intermediate_expansions": 0,
             "unique_standard_states_expanded": 0,
-            # Generation/open-list bookkeeping, aggregated over recursion.
             "generated": 0,
             "generated_standard_states": 0,
             "generated_intermediate_nodes": 0,
@@ -215,13 +1754,12 @@ class ODrMStar:
             "duplicate_successors": 0,
             "successors_generated": 0,
             "collision_prunes": 0,
-            # Recursive M* work.
             "recursive_calls": 0,
             "policy_searches": 0,
             "policy_cache_hits": 0,
             "policy_cache_misses": 0,
+            "policy_expansions": 0,
             "max_recursion_depth": 0,
-            # Collision-set/backpropagation work.
             "backprop_calls": 0,
             "collision_group_updates": 0,
             "backpropagated_records": 0,
@@ -230,7 +1768,6 @@ class ODrMStar:
             "full_joint_standard_expansions": 0,
             "subdimensional_standard_expansions": 0,
             "decoupled_standard_expansions": 0,
-            # Compatibility with the existing benchmark schema.
             "ct_expansions": None,
             "low_level_calls": 0,
             "low_level_expansions": 0,
@@ -238,622 +1775,154 @@ class ODrMStar:
             "generator_calls": 0,
             "operator_nodes_expanded": 0,
             "final_cost": None,
+            "permanent_arrival_soc": None,
             "elapsed_sec": 0.0,
+            "timeout_overrun_sec": 0.0,
             "log": [],
         }
-        log: List[str] = stats["log"]  # type: ignore[assignment]
 
-        if self.num_agents == 0:
-            elapsed = time.perf_counter() - start_time
-            stats.update(
-                status="solution",
-                optimal=True,
-                generated=1,
-                generated_standard_states=1,
-                top_level_generated_standard_states=1,
-                explored=1,
-                final_cost=0,
-                elapsed_sec=elapsed,
-            )
-            return {}, stats
-
-        if any(
-            self.start_config[i] not in self.dist_to_goal[i]
-            for i in range(self.num_agents)
-        ):
-            elapsed = time.perf_counter() - start_time
-            stats.update(status="no_solution", optimal=True, elapsed_sec=elapsed)
-            return None, stats
-
-        path: Optional[JointPath] = None
-        timed_out = False
-        try:
-            path = self._search_subset(
-                global_indices=tuple(range(self.num_agents)),
-                start=self.start_config,
-                depth=0,
-                stats=stats,
-                verbose=verbose,
-                top_level=True,
-            )
-        except _SearchTimeout:
-            timed_out = True
-
-        elapsed = time.perf_counter() - start_time
-        stats["elapsed_sec"] = elapsed
-        stats["timed_out"] = timed_out
-        stats["state_expansions"] = stats["standard_expansions"]
+    @staticmethod
+    def _finalize_stats(
+        stats: Dict[str, object],
+        *,
+        started: float,
+        deadline: Optional[float],
+    ) -> None:
+        now = timer.perf_counter()
+        stats["elapsed_sec"] = now - started
+        stats["state_expansions"] = int(stats["standard_expansions"])
         stats["high_level_iterations"] = (
             int(stats["standard_expansions"])
             + int(stats["intermediate_expansions"])
         )
-        stats["operator_nodes_expanded"] = stats["intermediate_expansions"]
-        stats["total_expansions"] = stats["high_level_iterations"]
-        stats["generated"] = stats["generated_standard_states"]
+        stats["operator_nodes_expanded"] = int(
+            stats["intermediate_expansions"]
+        )
+        stats["total_expansions"] = int(stats["high_level_iterations"])
+        stats["generated"] = int(stats["generated_standard_states"])
+        if deadline is not None and now > deadline:
+            stats["timeout_overrun_sec"] = now - deadline
 
-        if timed_out:
+    def solve(
+        self,
+        verbose: bool = False,
+    ) -> Tuple[Optional[Solution], Dict[str, object]]:
+        started = timer.perf_counter()
+        deadline = (
+            started + self.max_runtime_sec
+            if self.max_runtime_sec is not None
+            else None
+        )
+        stats = self._initial_stats()
+        log: List[str] = stats["log"]  # type: ignore[assignment]
+
+        if self.num_agents == 0:
+            stats.update(
+                status="solution",
+                optimal=True,
+                final_cost=0,
+                permanent_arrival_soc=0,
+                generated=1,
+                generated_standard_states=1,
+                top_level_generated_standard_states=1,
+                explored=1,
+            )
+            self._finalize_stats(stats, started=started, deadline=deadline)
+            return {}, stats
+
+        context = _GraphContext(
+            graph=self.graph,
+            reverse_graph=self.reverse_graph,
+            deadline=deadline,
+            stats=stats,
+        )
+
+        planner: Optional[Od_Mstar] = None
+        path: Optional[JointPath] = None
+
+        try:
+            planner = Od_Mstar(
+                context,
+                self.goal_config,
+                recursive=True,
+                inflation=1.0,
+                end_time=(deadline if deadline is not None else 10 ** 30),
+                astar=False,
+                full_space=False,
+                flood_fill_policy=False,
+                epeastar=False,
+                makespan=False,
+                col_set_memory=self.col_set_memory,
+                col_checker=_EdgeChecker(),
+                stats=stats,
+                depth=0,
+                top_level=True,
+            )
+            raw_path = planner.find_path(self.start_config, time_limit=-1)
+            path = [tuple(config) for config in raw_path]
+
+        except OutOfTimeError:
             stats["status"] = "timeout"
+            stats["timed_out"] = True
             stats["optimal"] = False
+            self._finalize_stats(stats, started=started, deadline=deadline)
             return None, stats
 
-        if path is None:
+        except NoSolutionError:
             stats["status"] = "no_solution"
             stats["optimal"] = True
+            self._finalize_stats(stats, started=started, deadline=deadline)
             return None, stats
 
+        if path is None or not self.validate_joint_path(path):
+            stats["status"] = "internal_error"
+            stats["optimal"] = False
+            log.append("Wagner core returned an invalid joint path")
+            self._finalize_stats(stats, started=started, deadline=deadline)
+            return None, stats
+
+        wagner_cost = self.path_cost(path)
+        permanent_cost = self.permanent_arrival_soc(path)
         stats["status"] = "solution"
         stats["optimal"] = True
-        stats["final_cost"] = self.path_cost(path)
+        stats["final_cost"] = wagner_cost
+        stats["permanent_arrival_soc"] = permanent_cost
+        stats["costs_agree"] = wagner_cost == permanent_cost
+        if verbose:
+            log.append(
+                "Solved with Wagner objective "
+                f"{wagner_cost}; permanent-arrival SOC={permanent_cost}"
+            )
+        self._finalize_stats(stats, started=started, deadline=deadline)
         return self._pack_solution(path), stats
 
-    # ------------------------------------------------------------------
-    # Recursive ODrM* search
-    # ------------------------------------------------------------------
-
-    def _search_subset(
-        self,
-        global_indices: Tuple[int, ...],
-        start: JointConfig,
-        depth: int,
-        stats: Dict[str, object],
-        verbose: bool,
-        top_level: bool,
-    ) -> Optional[JointPath]:
-        """Run one ODrM* search for a fixed subset of global agent indices."""
-
-        self._check_deadline()
-        stats["recursive_calls"] = int(stats["recursive_calls"]) + 1
-        stats["max_recursion_depth"] = max(
-            int(stats["max_recursion_depth"]), depth
-        )
-
-        n = len(global_indices)
-        goals = tuple(self.goal_config[i] for i in global_indices)
-
-        if n == 0:
-            return [tuple()]
-        if start == goals:
-            return [start]
-        if n == 1:
-            return self._single_agent_path(global_indices[0], start[0])
-
-        def heuristic(config: JointConfig) -> int:
-            distances = [
-                self.dist_to_goal[global_indices[i]].get(config[i], _INF)
-                for i in range(n)
-            ]
-            if self.objective == "makespan":
-                return max(distances, default=0)
-            return sum(distances)
-
-        def effective_heuristic(
-            base: JointConfig,
-            assigned: Tuple[Vertex, ...],
-        ) -> int:
-            distances = []
-            for local_i in range(n):
-                vertex = assigned[local_i] if local_i < len(assigned) else base[local_i]
-                distances.append(
-                    self.dist_to_goal[global_indices[local_i]].get(vertex, _INF)
-                )
-            if self.objective == "makespan":
-                return max(distances, default=0)
-            return sum(distances)
-
-        def agent_step_cost(local_i: int, source: Vertex, target: Vertex) -> int:
-            if self.objective == "makespan":
-                return 0
-            goal = goals[local_i]
-            return 0 if source == goal and target == goal else 1
-
-        root = _StandardRecord(
-            config=start,
-            g=0,
-            h=heuristic(start),
-            parent=None,
-        )
-        records: Dict[JointConfig, _StandardRecord] = {start: root}
-        ever_expanded: Set[JointConfig] = set()
-        counter = itertools.count()
-        # Entry: (f, h, -g, kind_rank, tie, payload)
-        # kind_rank keeps standard nodes before intermediate nodes on exact ties.
-        open_heap: List[Tuple[int, int, int, int, int, object]] = []
-
-        def account_open_size() -> None:
-            stats["max_open_size"] = max(int(stats["max_open_size"]), len(open_heap))
-
-        def push_standard(record: _StandardRecord, *, is_reopen: bool = False) -> None:
-            record.version += 1
-            heapq.heappush(
-                open_heap,
-                (
-                    record.f,
-                    record.h,
-                    -record.g,
-                    0,
-                    next(counter),
-                    (record.config, record.version),
-                ),
-            )
-            stats["open_pushes"] = int(stats["open_pushes"]) + 1
-            if is_reopen:
-                stats["reopened"] = int(stats["reopened"]) + 1
-            account_open_size()
-
-        def push_intermediate(node: _IntermediateNode) -> None:
-            heapq.heappush(
-                open_heap,
-                (
-                    node.f,
-                    node.h,
-                    -node.g,
-                    1,
-                    next(counter),
-                    node,
-                ),
-            )
-            stats["open_pushes"] = int(stats["open_pushes"]) + 1
-            stats["generated_intermediate_nodes"] = (
-                int(stats["generated_intermediate_nodes"]) + 1
-            )
-            account_open_size()
-
-        push_standard(root)
-        stats["generated_standard_states"] = int(stats["generated_standard_states"]) + 1
-        stats["explored"] = int(stats["explored"]) + 1
-        if top_level:
-            stats["top_level_generated_standard_states"] = 1
-
-        def backpropagate(start_config: JointConfig, incoming: FrozenSet[int]) -> None:
-            if len(incoming) < 2:
-                return
-            stats["backprop_calls"] = int(stats["backprop_calls"]) + 1
-            stack: List[Tuple[JointConfig, FrozenSet[int]]] = [(start_config, incoming)]
-
-            while stack:
-                self._check_deadline()
-                config, group = stack.pop()
-                record = records[config]
-                updated = self._add_collision_group(record.collision_groups, group)
-                if updated == record.collision_groups:
-                    continue
-
-                record.collision_groups = updated
-                stats["collision_group_updates"] = (
-                    int(stats["collision_group_updates"]) + 1
-                )
-                stats["backpropagated_records"] = (
-                    int(stats["backpropagated_records"]) + 1
-                )
-                stats["max_collision_group_size"] = max(
-                    int(stats["max_collision_group_size"]),
-                    max((len(g) for g in updated), default=0),
-                )
-                push_standard(record, is_reopen=record.expansion_count > 0)
-
-                for predecessor in record.back_set:
-                    for propagated_group in updated:
-                        stack.append((predecessor, propagated_group))
-
-        while open_heap:
-            self._check_deadline()
-            _f, _h, _neg_g, kind_rank, _tie, payload = heapq.heappop(open_heap)
-
-            if kind_rank == 0:
-                config, version = payload  # type: ignore[misc]
-                record = records[config]
-                if version != record.version:
-                    stats["stale_open_entries"] = int(stats["stale_open_entries"]) + 1
-                    continue
-
-                record.expansion_count += 1
-                stats["standard_expansions"] = int(stats["standard_expansions"]) + 1
-                if top_level:
-                    stats["top_level_standard_expansions"] = (
-                        int(stats["top_level_standard_expansions"]) + 1
-                    )
-                if config not in ever_expanded:
-                    ever_expanded.add(config)
-                    stats["unique_standard_states_expanded"] = (
-                        int(stats["unique_standard_states_expanded"]) + 1
-                    )
-
-                fully_coupled = (
-                    len(record.collision_groups) == 1
-                    and len(record.collision_groups[0]) == n
-                )
-                if not record.collision_groups:
-                    stats["decoupled_standard_expansions"] = (
-                        int(stats["decoupled_standard_expansions"]) + 1
-                    )
-                elif fully_coupled:
-                    stats["full_joint_standard_expansions"] = (
-                        int(stats["full_joint_standard_expansions"]) + 1
-                    )
-                else:
-                    stats["subdimensional_standard_expansions"] = (
-                        int(stats["subdimensional_standard_expansions"]) + 1
-                    )
-
-                if verbose and top_level:
-                    log: List[str] = stats["log"]  # type: ignore[assignment]
-                    pretty_groups = [
-                        [self.agents[global_indices[i]] for i in sorted(group)]
-                        for group in record.collision_groups
-                    ]
-                    log.append(
-                        f"ODrM* expand standard g={record.g} h={record.h} "
-                        f"f={record.f} groups={pretty_groups}"
-                    )
-
-                if record.config == goals:
-                    return self._backtrack(record, records)
-
-                choices, component_of = self._expansion_choices(
-                    global_indices=global_indices,
-                    config=record.config,
-                    collision_groups=record.collision_groups,
-                    fully_coupled=fully_coupled,
-                    depth=depth,
-                    stats=stats,
-                    verbose=verbose,
-                )
-                if choices is None:
-                    # A proper recursive collision group is infeasible from this
-                    # configuration. This standard state has no valid successor
-                    # under its current coupled policy.
-                    continue
-
-                stats["generator_calls"] = int(stats["generator_calls"]) + 1
-                initial = _IntermediateNode(
-                    base_config=record.config,
-                    base_version=record.version,
-                    assigned=tuple(),
-                    choices=choices,
-                    component_of=component_of,
-                    fully_coupled=fully_coupled,
-                    g=record.g,
-                    h=record.h,
-                )
-                push_intermediate(initial)
-                continue
-
-            node = payload
-            assert isinstance(node, _IntermediateNode)
-            base_record = records[node.base_config]
-            if node.base_version != base_record.version:
-                stats["stale_open_entries"] = int(stats["stale_open_entries"]) + 1
-                continue
-
-            stats["intermediate_expansions"] = (
-                int(stats["intermediate_expansions"]) + 1
-            )
-            if top_level:
-                stats["top_level_intermediate_expansions"] = (
-                    int(stats["top_level_intermediate_expansions"]) + 1
-                )
-
-            local_i = len(node.assigned)
-            if local_i >= n:
-                raise RuntimeError("Malformed operator-decomposition node")
-
-            for target in node.choices[local_i]:
-                self._check_deadline()
-                conflict_with: Optional[int] = None
-                for j, other_target in enumerate(node.assigned):
-                    if target == other_target:
-                        conflict_with = j
-                        break
-                    if (
-                        node.base_config[local_i] == other_target
-                        and node.base_config[j] == target
-                    ):
-                        conflict_with = j
-                        break
-
-                if conflict_with is not None:
-                    stats["collision_prunes"] = int(stats["collision_prunes"]) + 1
-                    if not node.fully_coupled:
-                        group_i = node.component_of[local_i]
-                        group_j = node.component_of[conflict_with]
-                        if group_i != group_j:
-                            backpropagate(
-                                node.base_config,
-                                frozenset(set(group_i) | set(group_j)),
-                            )
-                    continue
-
-                assigned = node.assigned + (target,)
-                if self.objective == "makespan":
-                    next_g = node.g + (1 if len(assigned) == n else 0)
-                else:
-                    next_g = node.g + agent_step_cost(
-                        local_i,
-                        node.base_config[local_i],
-                        target,
-                    )
-
-                next_h = effective_heuristic(node.base_config, assigned)
-
-                if len(assigned) < n:
-                    push_intermediate(
-                        _IntermediateNode(
-                            base_config=node.base_config,
-                            base_version=node.base_version,
-                            assigned=assigned,
-                            choices=node.choices,
-                            component_of=node.component_of,
-                            fully_coupled=node.fully_coupled,
-                            g=next_g,
-                            h=next_h,
-                        )
-                    )
-                    continue
-
-                successor = assigned
-                stats["successors_generated"] = (
-                    int(stats["successors_generated"]) + 1
-                )
-                successor_record = records.get(successor)
-                if successor_record is None:
-                    successor_record = _StandardRecord(
-                        config=successor,
-                        g=_INF,
-                        h=heuristic(successor),
-                        parent=None,
-                    )
-                    records[successor] = successor_record
-                    stats["generated_standard_states"] = (
-                        int(stats["generated_standard_states"]) + 1
-                    )
-                    stats["explored"] = int(stats["explored"]) + 1
-                    if top_level:
-                        stats["top_level_generated_standard_states"] = (
-                            int(stats["top_level_generated_standard_states"]) + 1
-                        )
-                else:
-                    stats["duplicate_successors"] = (
-                        int(stats["duplicate_successors"]) + 1
-                    )
-
-                successor_record.back_set.add(node.base_config)
-                for group in successor_record.collision_groups:
-                    backpropagate(node.base_config, group)
-
-                if next_g < successor_record.g:
-                    was_expanded = successor_record.expansion_count > 0
-                    successor_record.g = next_g
-                    successor_record.parent = node.base_config
-                    push_standard(successor_record, is_reopen=was_expanded)
-
-        return None
-
-    def _expansion_choices(
-        self,
-        global_indices: Tuple[int, ...],
-        config: JointConfig,
-        collision_groups: CollisionPartition,
-        fully_coupled: bool,
-        depth: int,
-        stats: Dict[str, object],
-        verbose: bool,
-    ) -> Tuple[
-        Optional[Tuple[Tuple[Vertex, ...], ...]],
-        Tuple[FrozenSet[int], ...],
-    ]:
-        """Return per-agent OD choices and each agent's current component."""
-
-        n = len(global_indices)
-        all_local = frozenset(range(n))
-        if fully_coupled:
-            choices = tuple(
-                tuple(self._ordered_all_moves(global_indices[i], config[i]))
-                for i in range(n)
-            )
-            component_of = tuple(all_local for _ in range(n))
-            return choices, component_of
-
-        groups = list(collision_groups)
-        covered = set().union(*groups) if groups else set()
-        groups.extend(frozenset((i,)) for i in range(n) if i not in covered)
-        groups.sort(key=lambda group: min(group))
-
-        fixed_targets: List[Optional[Vertex]] = [None] * n
-        component_of_list: List[Optional[FrozenSet[int]]] = [None] * n
-
-        for group in groups:
-            local_members = tuple(sorted(group))
-            for local_i in local_members:
-                component_of_list[local_i] = group
-
-            if len(group) == 1:
-                local_i = local_members[0]
-                global_i = global_indices[local_i]
-                fixed_targets[local_i] = self._policy_move(global_i, config[local_i])
-                continue
-
-            subgroup_global = tuple(global_indices[i] for i in local_members)
-            subgroup_start = tuple(config[i] for i in local_members)
-            path = self._recursive_policy_path(
-                subgroup_global,
-                subgroup_start,
-                depth + 1,
-                stats,
-                verbose,
-            )
-            if path is None:
-                return None, tuple(
-                    component if component is not None else frozenset((i,))
-                    for i, component in enumerate(component_of_list)
-                )
-            step = path[1] if len(path) > 1 else path[0]
-            for offset, local_i in enumerate(local_members):
-                fixed_targets[local_i] = step[offset]
-
-        assert all(target is not None for target in fixed_targets)
-        assert all(component is not None for component in component_of_list)
-        choices = tuple((target,) for target in fixed_targets if target is not None)
-        component_of = tuple(
-            component for component in component_of_list if component is not None
-        )
-        return choices, component_of
-
-    def _recursive_policy_path(
-        self,
-        global_indices: Tuple[int, ...],
-        start: JointConfig,
-        depth: int,
-        stats: Dict[str, object],
-        verbose: bool,
-    ) -> Optional[JointPath]:
-        key = (global_indices, start)
-        cached = self._policy_cache.get(key, ...)
-        if cached is not ...:
-            stats["policy_cache_hits"] = int(stats["policy_cache_hits"]) + 1
-            return cached  # type: ignore[return-value]
-
-        stats["policy_cache_misses"] = int(stats["policy_cache_misses"]) + 1
-        stats["policy_searches"] = int(stats["policy_searches"]) + 1
-        path = self._search_subset(
-            global_indices=global_indices,
-            start=start,
-            depth=depth,
-            stats=stats,
-            verbose=verbose,
-            top_level=False,
-        )
-        self._policy_cache[key] = path
-        return path
-
-    # ------------------------------------------------------------------
-    # Collision partitions
-    # ------------------------------------------------------------------
-
-    @staticmethod
-    def _canonical_partition(groups: Sequence[FrozenSet[int]]) -> CollisionPartition:
-        filtered = [frozenset(group) for group in groups if len(group) >= 2]
-        filtered.sort(key=lambda group: (min(group), len(group), tuple(sorted(group))))
-        return tuple(filtered)
-
-    @classmethod
-    def _add_collision_group(
-        cls,
-        partition: CollisionPartition,
-        incoming: FrozenSet[int],
-    ) -> CollisionPartition:
-        """Add a group, merging every existing group that overlaps it."""
-
-        if len(incoming) < 2:
-            return partition
-        merged = set(incoming)
-        remaining = list(partition)
-
-        while True:
-            untouched: List[FrozenSet[int]] = []
-            changed = False
-            for group in remaining:
-                if merged.intersection(group):
-                    old_size = len(merged)
-                    merged.update(group)
-                    changed = changed or len(merged) != old_size
-                else:
-                    untouched.append(group)
-            remaining = untouched
-            if not changed:
-                break
-
-        updated = cls._canonical_partition(
-            [*remaining, frozenset(merged)]
-        )
-        return partition if updated == partition else updated
-
-    # ------------------------------------------------------------------
-    # Single-agent policies and graph helpers
-    # ------------------------------------------------------------------
-
-    def _policy_move(self, global_i: int, current: Vertex) -> Vertex:
-        goal = self.goal_config[global_i]
-        if current == goal:
-            return current
-        current_distance = self.dist_to_goal[global_i].get(current, _INF)
-        for neighbor in self.graph[current]:
-            if self.dist_to_goal[global_i].get(neighbor, _INF) == current_distance - 1:
-                return neighbor
-        raise RuntimeError(
-            f"No optimal-policy move for agent {self.agents[global_i]} at {current!r}"
-        )
-
-    def _ordered_all_moves(self, global_i: int, current: Vertex) -> List[Vertex]:
-        moves = [current] + list(self.graph[current])
-        order = {vertex: index for index, vertex in enumerate(moves)}
-        moves.sort(
-            key=lambda vertex: (
-                self.dist_to_goal[global_i].get(vertex, _INF),
-                order[vertex],
-            )
-        )
-        return moves
-
-    def _single_agent_path(self, global_i: int, start: Vertex) -> Optional[JointPath]:
-        if start not in self.dist_to_goal[global_i]:
-            return None
-        path: JointPath = [(start,)]
-        current = start
-        while current != self.goal_config[global_i]:
-            self._check_deadline()
-            current = self._policy_move(global_i, current)
-            path.append((current,))
-        return path
-
-    def edge_cost(self, q_from: JointConfig, q_to: JointConfig) -> int:
-        if self.objective == "makespan":
-            return 1
-        return sum(
-            0
-            if q_from[i] == self.goal_config[i] and q_to[i] == self.goal_config[i]
-            else 1
-            for i in range(self.num_agents)
-        )
-
     def path_cost(self, path: Sequence[JointConfig]) -> int:
-        return sum(
-            self.edge_cost(path[t], path[t + 1])
-            for t in range(len(path) - 1)
-        )
+        """Return Wagner's original goal-wait-zero sum-of-loss cost."""
+        total = 0
+        for q_from, q_to in zip(path, path[1:]):
+            total += sum(
+                0
+                if q_from[i] == self.goal_config[i]
+                and q_to[i] == self.goal_config[i]
+                else 1
+                for i in range(self.num_agents)
+            )
+        return total
 
-    def unpack_joint_path(self, solution: Solution) -> JointPath:
-        if not solution:
-            return [tuple()]
-        if len(solution) != 1:
-            raise ValueError("An ODrM* solution must contain exactly one meta-agent")
-        return next(iter(solution.values()))
-
-    def individual_paths(self, solution: Solution) -> Dict[int, List[Vertex]]:
-        path = self.unpack_joint_path(solution)
-        return {
-            agent: [config[i] for config in path]
-            for i, agent in enumerate(self.agents)
-        }
+    def permanent_arrival_soc(self, path: Sequence[JointConfig]) -> int:
+        """Return sum of first times after which agents remain at goals."""
+        if not path:
+            raise ValueError("path must be nonempty")
+        total = 0
+        for i, goal in enumerate(self.goal_config):
+            last_non_goal = -1
+            for time_step, config in enumerate(path):
+                if config[i] != goal:
+                    last_non_goal = time_step
+            if last_non_goal == len(path) - 1:
+                raise ValueError("path does not end with every agent at its goal")
+            total += last_non_goal + 1
+        return total
 
     def validate_joint_path(self, path: Sequence[JointConfig]) -> bool:
         if (
@@ -868,79 +1937,44 @@ class ODrMStar:
             if len(set(q_to)) != self.num_agents:
                 return False
             for i in range(self.num_agents):
-                if q_to[i] != q_from[i] and q_to[i] not in self.graph[q_from[i]]:
+                if (
+                    q_to[i] != q_from[i]
+                    and q_to[i] not in self.graph.get(q_from[i], ())
+                ):
                     return False
             for i in range(self.num_agents):
                 for j in range(i + 1, self.num_agents):
-                    if q_from[i] == q_to[j] and q_from[j] == q_to[i]:
+                    if (
+                        q_from[i] == q_to[j]
+                        and q_from[j] == q_to[i]
+                        and q_from[i] != q_from[j]
+                    ):
                         return False
         return True
 
-    @staticmethod
-    def _backtrack(
-        goal_record: _StandardRecord,
-        records: Dict[JointConfig, _StandardRecord],
-    ) -> JointPath:
-        path: JointPath = []
-        config: Optional[JointConfig] = goal_record.config
-        seen: Set[JointConfig] = set()
-        while config is not None:
-            if config in seen:
-                raise RuntimeError("A parent cycle was created in ODrM*")
-            seen.add(config)
-            path.append(config)
-            config = records[config].parent
-        path.reverse()
-        return path
+    def unpack_joint_path(self, solution: Solution) -> JointPath:
+        if not solution:
+            return [tuple()]
+        if len(solution) != 1:
+            raise ValueError("An ODrM* solution must have one meta-agent")
+        return next(iter(solution.values()))
+
+    def individual_paths(self, solution: Solution) -> Dict[int, List[Vertex]]:
+        path = self.unpack_joint_path(solution)
+        return {
+            agent: [config[i] for config in path]
+            for i, agent in enumerate(self.agents)
+        }
 
     def _pack_solution(self, path: JointPath) -> Solution:
         return {frozenset(self.agents): path}
-
-    @staticmethod
-    def _normalize_objective(value: str) -> str:
-        key = value.strip().lower().replace("-", "_").replace(" ", "_")
-        if key in {"soc", "sum_of_costs", "sum_of_loss", "sol", "loss"}:
-            return "sum_of_loss"
-        if key in {"makespan", "mksp"}:
-            return "makespan"
-        raise ValueError("objective must be 'SOC'/'sum_of_loss' or 'makespan'")
-
-    def _build_reverse_graph(self) -> Dict[Vertex, List[Vertex]]:
-        reverse = {vertex: [] for vertex in self.graph}
-        for source, neighbors in self.graph.items():
-            for target in neighbors:
-                reverse[target].append(source)
-        return reverse
-
-    def _compute_distances_to_goal(self, goal: Vertex) -> Dict[Vertex, int]:
-        distances = {goal: 0}
-        queue: Deque[Vertex] = deque([goal])
-        while queue:
-            vertex = queue.popleft()
-            for predecessor in self.reverse_graph[vertex]:
-                if predecessor in distances:
-                    continue
-                distances[predecessor] = distances[vertex] + 1
-                queue.append(predecessor)
-        return distances
-
-    def _check_deadline(self) -> None:
-        if self._deadline is not None and time.perf_counter() >= self._deadline:
-            raise _SearchTimeout
-
-
-# Common spellings used in code.
-ODRMStar = ODrMStar
-ODrMstar = ODrMStar
 
 
 __all__ = [
     "JointConfig",
     "JointPath",
     "MetaAgent",
-    "ODRMStar",
     "ODrMStar",
-    "ODrMstar",
     "Solution",
     "Vertex",
 ]

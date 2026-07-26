@@ -1,40 +1,41 @@
 from __future__ import annotations
 
-"""Enhanced Partial Expansion A* (EPEA*) for classical MAPF.
+"""Python port of the MAPF EPEA* implementation in ronistern/mapf.
 
-This is a compact research implementation of optimal joint-state EPEA*.
-It uses the same graph / starts / goals conventions and the same solution
-shape as ``LaCAM`` and ``CBSStar`` in this project::
+The structure follows the original C# classes ``AStarWithPartialExpansion``
+and ``WorldStateForPartialExpansion``:
+
+* every standard state stores a target delta-f;
+* an operator-selection function (OSF) computes each agent's legal
+  single-agent operators and their individual delta-f values;
+* dynamic programming identifies achievable suffix delta-f sums;
+* only collision-free joint operators whose individual deltas sum to the
+  current target are generated;
+* after exhausting one target delta-f, the parent is reinserted into OPEN at
+  the next achievable stored F value.
+
+The public interface matches the other solvers in this project::
+
+    solver = EPEAStar(graph, starts, goals, objective="SOC", max_runtime_sec=30)
+    solution, info = solver.solve()
+
+The returned solution has the shape::
 
     {frozenset(all_agent_ids): [joint_config_0, joint_config_1, ...]}
 
-A joint configuration is ordered by sorted agent id. Waiting is added
-automatically; self-loops are unnecessary.
-
-The operator-selection function is efficient for the additive SOC objective:
-it combines only individual moves whose delta-f values sum to the requested
-partial-expansion layer. For makespan it uses the analogous maximum-distance
-layer. In both cases, vertex and edge-swap conflicts are pruned during the
-incremental construction of a joint move.
-
-Notes
------
-* ``objective="SOC"`` matches the accumulated transition cost used by the
-  supplied LaCAM* and Complete-CBS implementations: an agent pays one unless
-  it is already at its goal and waits there. This is often called sum-of-loss.
-* With no runtime limit, the implementation is complete and optimal for both
-  supported objectives, assuming a finite unweighted graph.
-* A runtime timeout returns no solution and ``stats["optimal"] == False``.
+This port uses the permanent-arrival interpretation of sum of costs.  A
+finished-agent mask makes this objective explicit and finite: an unfinished
+agent may visit or leave its goal, while a finished agent must remain there.
 """
 
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import (
-    Deque,
     Dict,
     FrozenSet,
     Hashable,
     Iterable,
+    Iterator,
     List,
     Optional,
     Sequence,
@@ -52,50 +53,88 @@ MetaAgent = FrozenSet[int]
 JointConfig = Tuple[Vertex, ...]
 JointPath = List[JointConfig]
 Solution = Dict[MetaAgent, JointPath]
+StateKey = Tuple[JointConfig, int]
 
 _INF = 10**18
+_UNREACHABLE = 10**12
 
 
 class _SearchTimeout(RuntimeError):
-    """Internal exception used to interrupt an operator-selection call."""
+    """Internal exception used to abort deeply nested OSF generation."""
+
+
+@dataclass(frozen=True, slots=True)
+class _Operator:
+    """One single-agent operator considered by the EPEA* OSF."""
+
+    target: Vertex
+    next_finished: bool
+    step_cost: int
+    delta_f: int
 
 
 @dataclass(slots=True)
 class _Record:
-    """Best-known search information for one joint configuration."""
-
     config: JointConfig
+    finished_mask: int
     g: int
     h: int
-    parent: Optional[JointConfig]
-    next_f: Optional[int]
+    parent: Optional[StateKey]
+
+    # EPEA* partial-expansion data. These correspond to the C# fields
+    # alreadyExpanded, targetDeltaF, singleAgentDeltaFs and fLookup.
+    already_expanded: bool = False
+    target_delta_f: int = 0
+    operators: Optional[Tuple[Tuple[_Operator, ...], ...]] = None
+    suffix_possible: Optional[Tuple[FrozenSet[int], ...]] = None
+    achievable_delta_fs: Tuple[int, ...] = tuple()
+
     version: int = 0
+    expansion_count: int = 0
 
+    @property
+    def key(self) -> StateKey:
+        return self.config, self.finished_mask
 
-@dataclass(slots=True)
-class _SelectionMetrics:
-    """Work performed by one operator-selection call."""
+    @property
+    def static_f(self) -> int:
+        return self.g + self.h
 
-    operator_nodes: int = 0
-    collision_prunes: int = 0
-    complete_assignments: int = 0
+    @property
+    def stored_f(self) -> int:
+        return self.g + self.h + self.target_delta_f
+
+    def clear_expansion_data(self) -> None:
+        """Reset partial-expansion data when a record is reopened."""
+        self.already_expanded = False
+        self.target_delta_f = 0
+        self.operators = None
+        self.suffix_possible = None
+        self.achievable_delta_fs = tuple()
 
 
 class EPEAStar:
-    """Optimal and complete Enhanced Partial Expansion A* for MAPF.
+    """Optimal EPEA* solver for finite unweighted MAPF graphs.
+
+    This is a close Python translation of the original MAPF EPEA* search
+    structure from Roni Stern's public C# repository.  It uses the sum of
+    individual shortest-path distances (SIC) heuristic and a MAPF-specific
+    operator-selection function.
 
     Parameters
     ----------
     graph:
-        Adjacency list of a finite unweighted graph. Waiting is added
-        automatically, so self-loops are unnecessary.
+        Directed or undirected adjacency list. Waiting is added automatically.
     starts, goals:
-        Maps from integer agent ids to vertices. Joint configurations use
-        sorted agent-id order.
+        Maps from integer agent IDs to vertices. They must have identical keys.
     objective:
-        ``"SOC"`` / ``"sum_of_loss"`` or ``"makespan"``.
+        ``"SOC"`` and common sum-of-cost aliases are accepted.  The original
+        MAPF EPEA* code is an SOC solver; makespan is intentionally rejected.
     max_runtime_sec:
-        Optional wall-clock limit in seconds.
+        Optional wall-clock limit shared by OPEN processing, OSF construction,
+        dynamic programming, successor generation, and path reconstruction.
+    deadline_check_interval:
+        Check the shared deadline after this many small inner-loop operations.
     """
 
     def __init__(
@@ -105,31 +144,35 @@ class EPEAStar:
         goals: Dict[int, Vertex],
         objective: str = "SOC",
         max_runtime_sec: Optional[float] = None,
+        *,
+        deadline_check_interval: int = 128,
     ) -> None:
         self.objective = self._normalize_objective(objective)
-        self.max_runtime_sec = max_runtime_sec
+        if self.objective != "soc":
+            raise ValueError("This EPEAStar port supports only sum of costs (SOC).")
 
-        if max_runtime_sec is not None and max_runtime_sec < 0:
-            raise ValueError("max_runtime_sec must be nonnegative or None")
+        if max_runtime_sec is not None and max_runtime_sec <= 0:
+            raise ValueError("max_runtime_sec must be positive or None")
+        if deadline_check_interval <= 0:
+            raise ValueError("deadline_check_interval must be positive")
+        if set(starts) != set(goals):
+            raise ValueError("starts and goals must contain exactly the same agent IDs")
 
         self.starts = dict(starts)
         self.goals = dict(goals)
-        if set(self.starts) != set(self.goals):
-            raise ValueError("starts and goals must contain exactly the same agent ids")
-
         self.agents: Tuple[int, ...] = tuple(sorted(self.starts))
         self.num_agents = len(self.agents)
+        self.max_runtime_sec = max_runtime_sec
+        self.deadline_check_interval = deadline_check_interval
 
-        if len(set(self.starts.values())) != len(self.starts):
-            raise ValueError("MAPF requires distinct start vertices")
-        if len(set(self.goals.values())) != len(self.goals):
-            raise ValueError("This implementation assumes distinct goal vertices")
+        if len(set(self.starts.values())) != self.num_agents:
+            raise ValueError("Agent starts must be distinct")
+        if len(set(self.goals.values())) != self.num_agents:
+            raise ValueError("Agent goals must be distinct")
 
-        # Normalize adjacency while preserving the provided order and removing
-        # duplicate neighbors/self-loops. Waiting is handled separately.
         vertices: Set[Vertex] = set(graph)
-        for nbrs in graph.values():
-            vertices.update(nbrs)
+        for neighbors in graph.values():
+            vertices.update(neighbors)
         vertices.update(self.starts.values())
         vertices.update(self.goals.values())
 
@@ -146,589 +189,586 @@ class EPEAStar:
 
         self.start_config: JointConfig = tuple(self.starts[a] for a in self.agents)
         self.goal_config: JointConfig = tuple(self.goals[a] for a in self.agents)
+        self.all_finished_mask = (1 << self.num_agents) - 1
 
         self.reverse_graph = self._build_reverse_graph()
-        self.dist_to_goal: List[Dict[Vertex, int]] = [
+        self.dist_to_goal: Tuple[Dict[Vertex, int], ...] = tuple(
             self._compute_distances_to_goal(self.goal_config[i])
             for i in range(self.num_agents)
-        ]
+        )
+
+        # Stable move order: wait first in the raw order, then graph neighbors.
+        self.moves: Dict[Vertex, Tuple[Vertex, ...]] = {
+            vertex: tuple(dict.fromkeys((vertex, *self.graph[vertex])))
+            for vertex in self.graph
+        }
 
         self._deadline: Optional[float] = None
+        self._inner_operations = 0
 
     # ------------------------------------------------------------------
-    # Main search
+    # Public interface
     # ------------------------------------------------------------------
 
     def solve(self, verbose: bool = False) -> Tuple[Optional[Solution], Dict[str, object]]:
-        """Solve the MAPF instance and return ``(solution, statistics)``."""
-
-        start_time = time.perf_counter()
+        started = time.perf_counter()
         self._deadline = (
-            start_time + self.max_runtime_sec
+            started + self.max_runtime_sec
             if self.max_runtime_sec is not None
             else None
         )
+        self._inner_operations = 0
 
         stats: Dict[str, object] = {
             "status": "running",
-            "algorithm": "epea_star",
-            "objective": self.objective,
+            "algorithm": "epea_star_stern_port",
+            "objective": "SOC",
+            "soc_semantics": "permanent_arrival",
             "optimal": False,
             "timed_out": False,
-            # One accepted OPEN pop is one EPEA* partial expansion.
-            "high_level_iterations": 0,
+            "elapsed_sec": 0.0,
+            "timeout_overrun_sec": 0.0,
+            "final_cost": None,
+            # Existing benchmark-compatible EPEA* counters.
             "partial_expansions": 0,
             "full_expansions": 0,
-            "generated": 0,
-            "explored": 0,
-            "open_pushes": 0,
-            "max_open_size": 0,
-            "stale_open_entries": 0,
             "operator_selection_calls": 0,
-            "generator_calls": 0,
             "operator_nodes_expanded": 0,
             "complete_joint_assignments": 0,
             "collision_prunes": 0,
             "successors_generated": 0,
             "duplicate_successors": 0,
+            "generated": 0,
+            "explored": 0,
             "reopened": 0,
-            # Compatibility fields used by the existing benchmark scripts.
-            "ct_expansions": None,
-            "low_level_calls": 0,
-            "low_level_expansions": 0,
-            "low_level_time_sec": 0.0,
-            "total_expansions": 0,
-            "final_cost": None,
-            "elapsed_sec": 0.0,
+            "max_open_size": 0,
+            # Additional source-oriented and diagnostic counters.
+            "generated_standard_states": 0,
+            "open_pushes": 0,
+            "stale_open_entries": 0,
+            "closed_list_hits": 0,
+            "parent_reinsertions": 0,
+            "target_delta_advances": 0,
+            "osf_suffix_prunes": 0,
+            "individual_operators_considered": 0,
+            "individual_operators_legal": 0,
+            "max_target_delta_f": 0,
+            "max_open_f": 0,
+            "solution_depth": None,
+            "individual_costs": None,
             "log": [],
         }
         log: List[str] = stats["log"]  # type: ignore[assignment]
 
-        if self.num_agents == 0:
-            elapsed = time.perf_counter() - start_time
-            stats.update(
-                status="solution",
-                optimal=True,
-                generated=1,
-                explored=1,
-                open_pushes=1,
-                max_open_size=1,
-                final_cost=0,
-                elapsed_sec=elapsed,
-            )
-            return {}, stats
-
-        # If one agent cannot reach its goal even by itself, the whole MAPF
-        # instance is impossible.
-        if any(
-            self.start_config[i] not in self.dist_to_goal[i]
-            for i in range(self.num_agents)
-        ):
-            elapsed = time.perf_counter() - start_time
-            stats.update(
-                status="no_solution",
-                optimal=True,
-                elapsed_sec=elapsed,
-            )
-            return None, stats
-
-        root_h = self.heuristic(self.start_config)
-        root = _Record(
-            config=self.start_config,
-            g=0,
-            h=root_h,
-            parent=None,
-            next_f=root_h,
-        )
-
-        records: Dict[JointConfig, _Record] = {self.start_config: root}
-        counter = itertools.count()
-        open_heap: List[Tuple[int, int, int, int, int, JointConfig]] = []
-
-        def push(record: _Record) -> None:
-            if record.next_f is None:
-                return
-            # Prefer smaller h, then larger g, among equal partial-expansion F.
-            heapq.heappush(
-                open_heap,
-                (
-                    record.next_f,
-                    record.h,
-                    -record.g,
-                    next(counter),
-                    record.version,
-                    record.config,
-                ),
-            )
-            stats["open_pushes"] = int(stats["open_pushes"]) + 1
-            stats["max_open_size"] = max(int(stats["max_open_size"]), len(open_heap))
-
-        push(root)
-        stats["generated"] = 1
-        stats["explored"] = 1
-
         try:
+            if self.num_agents == 0:
+                stats.update(
+                    status="solution",
+                    optimal=True,
+                    final_cost=0,
+                    generated=1,
+                    explored=1,
+                    generated_standard_states=1,
+                    solution_depth=0,
+                    individual_costs=[],
+                )
+                return {}, self._finish_stats(stats, started)
+
+            if any(
+                self.start_config[i] not in self.dist_to_goal[i]
+                for i in range(self.num_agents)
+            ):
+                stats.update(status="no_solution", optimal=True)
+                return None, self._finish_stats(stats, started)
+
+            root_h = self._heuristic(self.start_config, 0)
+            root = _Record(
+                config=self.start_config,
+                finished_mask=0,
+                g=0,
+                h=root_h,
+                parent=None,
+            )
+
+            records: Dict[StateKey, _Record] = {root.key: root}
+            counter = itertools.count()
+            open_heap: List[Tuple[int, int, int, int, int, StateKey, int]] = []
+
+            def push(record: _Record, *, is_reopen: bool = False) -> None:
+                record.version += 1
+                is_goal = int(self._goal_test(record))
+                # Original code prefers goal nodes and then larger g on f ties.
+                heapq.heappush(
+                    open_heap,
+                    (
+                        record.stored_f,
+                        -is_goal,
+                        -record.g,
+                        -record.target_delta_f,
+                        next(counter),
+                        record.key,
+                        record.version,
+                    ),
+                )
+                stats["open_pushes"] = int(stats["open_pushes"]) + 1
+                stats["max_open_size"] = max(
+                    int(stats["max_open_size"]), len(open_heap)
+                )
+                stats["max_open_f"] = max(
+                    int(stats["max_open_f"]), record.stored_f
+                )
+                if is_reopen:
+                    stats["reopened"] = int(stats["reopened"]) + 1
+
+            push(root)
+            stats["generated_standard_states"] = 1
+            stats["generated"] = 1
+            stats["explored"] = 1
+
             while open_heap:
                 self._check_deadline()
+                (
+                    stored_f,
+                    _goal_rank,
+                    _negative_g,
+                    _negative_delta,
+                    _tie,
+                    key,
+                    version,
+                ) = heapq.heappop(open_heap)
 
-                target_f, _h_key, _neg_g, _tie, version, config = heapq.heappop(open_heap)
-                record = records.get(config)
-
-                if (
-                    record is None
-                    or record.version != version
-                    or record.next_f != target_f
-                ):
+                record = records[key]
+                if version != record.version or stored_f != record.stored_f:
                     stats["stale_open_entries"] = int(stats["stale_open_entries"]) + 1
                     continue
 
-                stats["high_level_iterations"] = int(stats["high_level_iterations"]) + 1
                 stats["partial_expansions"] = int(stats["partial_expansions"]) + 1
-                stats["total_expansions"] = int(stats["partial_expansions"])
+                record.expansion_count += 1
 
                 if verbose:
                     log.append(
-                        f"partial expansion={stats['partial_expansions']} "
-                        f"g={record.g} h={record.h} target_f={target_f} "
-                        f"config={record.config}"
+                        "EPEA* pop "
+                        f"g={record.g} h={record.h} "
+                        f"target_df={record.target_delta_f} F={record.stored_f} "
+                        f"finished={record.finished_mask:#x}"
                     )
 
-                # As in A*, a goal selected from OPEN has optimal g because the
-                # heuristic is consistent and OPEN is ordered by the next F layer.
-                if config == self.goal_config:
-                    path = self._reconstruct(records, config)
-                    elapsed = time.perf_counter() - start_time
+                if self._goal_test(record):
+                    path = self._reconstruct(record.key, records)
+                    true_cost, individual_costs = self._permanent_arrival_cost(path)
+                    if true_cost != record.g:
+                        raise AssertionError(
+                            f"Internal EPEA* g={record.g} but reconstructed SOC={true_cost}"
+                        )
                     stats.update(
                         status="solution",
                         optimal=True,
-                        final_cost=record.g,
-                        explored=len(records),
-                        elapsed_sec=elapsed,
+                        final_cost=true_cost,
+                        solution_depth=len(path) - 1,
+                        individual_costs=individual_costs,
                     )
-                    return self._pack_solution(path), stats
+                    return self._pack_solution(path), self._finish_stats(stats, started)
+
+                if not record.already_expanded:
+                    self._prepare_osf(record, stats)
+                    record.already_expanded = True
+                    stats["full_expansions"] = int(stats["full_expansions"]) + 1
+
+                    if not record.achievable_delta_fs:
+                        # No legal individual operators for at least one agent.
+                        continue
+
+                    # For SIC on reachable unweighted graphs, zero is normally
+                    # achievable. Use the true minimum to remain robust.
+                    record.target_delta_f = record.achievable_delta_fs[0]
 
                 stats["operator_selection_calls"] = (
                     int(stats["operator_selection_calls"]) + 1
                 )
-                stats["generator_calls"] = int(stats["generator_calls"]) + 1
-
-                children, next_f, metrics = self._select_successors(
-                    config=config,
-                    g=record.g,
-                    target_f=target_f,
+                current_target = record.target_delta_f
+                stats["max_target_delta_f"] = max(
+                    int(stats["max_target_delta_f"]), current_target
                 )
 
-                stats["operator_nodes_expanded"] = (
-                    int(stats["operator_nodes_expanded"]) + metrics.operator_nodes
-                )
-                stats["complete_joint_assignments"] = (
-                    int(stats["complete_joint_assignments"]) + metrics.complete_assignments
-                )
-                stats["collision_prunes"] = (
-                    int(stats["collision_prunes"]) + metrics.collision_prunes
-                )
-                stats["successors_generated"] = (
-                    int(stats["successors_generated"]) + len(children)
-                )
-
-                # Reinsert the partially expanded node at its next child-f layer.
-                if next_f is None:
-                    record.next_f = None
-                    record.version += 1
-                    stats["full_expansions"] = int(stats["full_expansions"]) + 1
-                else:
-                    record.next_f = next_f
-                    record.version += 1
-                    push(record)
-
-                for successor, step_cost, successor_h in children:
-                    new_g = record.g + step_cost
-                    known = records.get(successor)
-
-                    if known is None:
-                        child = _Record(
-                            config=successor,
-                            g=new_g,
-                            h=successor_h,
-                            parent=config,
-                            next_f=new_g + successor_h,
-                        )
-                        records[successor] = child
-                        stats["generated"] = int(stats["generated"]) + 1
-                        stats["explored"] = len(records)
-                        push(child)
-                        continue
-
-                    stats["duplicate_successors"] = (
-                        int(stats["duplicate_successors"]) + 1
+                for successor_config, successor_mask, step_cost in self._generate_target_children(
+                    record, current_target, stats
+                ):
+                    self._check_deadline_periodically()
+                    stats["complete_joint_assignments"] = (
+                        int(stats["complete_joint_assignments"]) + 1
                     )
+                    stats["successors_generated"] = int(stats["successors_generated"]) + 1
 
-                    if new_g >= known.g:
-                        continue
+                    successor_key = (successor_config, successor_mask)
+                    new_g = record.g + step_cost
+                    successor_record = records.get(successor_key)
 
-                    # A better path to a known configuration reopens it and
-                    # restarts partial expansion from its new minimum f layer.
-                    known.g = new_g
-                    known.parent = config
-                    known.next_f = new_g + known.h
-                    known.version += 1
-                    stats["reopened"] = int(stats["reopened"]) + 1
-                    push(known)
+                    if successor_record is None:
+                        successor_record = _Record(
+                            config=successor_config,
+                            finished_mask=successor_mask,
+                            g=new_g,
+                            h=self._heuristic(successor_config, successor_mask),
+                            parent=record.key,
+                        )
+                        records[successor_key] = successor_record
+                        stats["generated_standard_states"] = (
+                            int(stats["generated_standard_states"]) + 1
+                        )
+                        stats["generated"] = int(stats["generated_standard_states"])
+                        stats["explored"] = int(stats["generated_standard_states"])
+                        push(successor_record)
+                    else:
+                        stats["closed_list_hits"] = int(stats["closed_list_hits"]) + 1
+                        stats["duplicate_successors"] = (
+                            int(stats["duplicate_successors"]) + 1
+                        )
+                        if new_g < successor_record.g:
+                            was_expanded = successor_record.expansion_count > 0
+                            successor_record.g = new_g
+                            successor_record.parent = record.key
+                            successor_record.clear_expansion_data()
+                            push(successor_record, is_reopen=was_expanded)
+
+                # Reinsert the parent at the next achievable delta-f, as in
+                # AStarWithPartialExpansion. Achievability is the OSF's
+                # individual-operator test; all joint combinations at the
+                # current target have now been exhausted.
+                next_target = self._next_achievable_delta(
+                    record.achievable_delta_fs, current_target
+                )
+                if next_target is not None:
+                    record.target_delta_f = next_target
+                    stats["target_delta_advances"] = (
+                        int(stats["target_delta_advances"]) + 1
+                    )
+                    stats["parent_reinsertions"] = (
+                        int(stats["parent_reinsertions"]) + 1
+                    )
+                    push(record)
+                else:
+                    # Match WorldStateForPartialExpansion.Clear(): release the
+                    # potentially large OSF tables after the last expansion.
+                    record.operators = None
+                    record.suffix_possible = None
+
+            stats.update(status="no_solution", optimal=True)
+            return None, self._finish_stats(stats, started)
 
         except _SearchTimeout:
-            elapsed = time.perf_counter() - start_time
-            stats.update(
-                status="timeout",
-                optimal=False,
-                timed_out=True,
-                explored=len(records),
-                total_expansions=int(stats["partial_expansions"]),
-                elapsed_sec=elapsed,
-            )
-            return None, stats
-
-        elapsed = time.perf_counter() - start_time
-        stats.update(
-            status="no_solution",
-            optimal=True,
-            explored=len(records),
-            total_expansions=int(stats["partial_expansions"]),
-            elapsed_sec=elapsed,
-        )
-        return None, stats
+            stats.update(status="timeout", optimal=False, timed_out=True)
+            return None, self._finish_stats(stats, started)
+        finally:
+            self._deadline = None
 
     # ------------------------------------------------------------------
-    # Operator selection
+    # EPEA* operator-selection function
     # ------------------------------------------------------------------
 
-    def _select_successors(
+    def _prepare_osf(self, record: _Record, stats: Dict[str, object]) -> None:
+        """Compute single-agent delta-f tables and suffix feasibility DP."""
+        self._check_deadline()
+        per_agent: List[Tuple[_Operator, ...]] = []
+
+        for i in range(self.num_agents):
+            self._check_deadline_periodically()
+            source = record.config[i]
+            goal = self.goal_config[i]
+            finished = bool(record.finished_mask & (1 << i))
+            h_before = 0 if finished else self.dist_to_goal[i].get(source, _UNREACHABLE)
+
+            operators: List[_Operator] = []
+            if finished:
+                # Finished agents are committed to permanent goal waiting.
+                if source != goal:
+                    raise AssertionError("Finished agent is not at its goal")
+                operators.append(
+                    _Operator(
+                        target=source,
+                        next_finished=True,
+                        step_cost=0,
+                        delta_f=0,
+                    )
+                )
+                stats["individual_operators_considered"] = (
+                    int(stats["individual_operators_considered"]) + 1
+                )
+                stats["individual_operators_legal"] = (
+                    int(stats["individual_operators_legal"]) + 1
+                )
+            else:
+                for target in self.moves[source]:
+                    self._check_deadline_periodically()
+                    stats["individual_operators_considered"] = (
+                        int(stats["individual_operators_considered"]) + 1
+                    )
+                    h_after_active = self.dist_to_goal[i].get(target, _UNREACHABLE)
+                    if h_after_active >= _UNREACHABLE:
+                        continue
+
+                    # Stay active. This includes temporary goal visits and
+                    # temporary waits at the goal; each elapsed step costs one.
+                    operators.append(
+                        _Operator(
+                            target=target,
+                            next_finished=False,
+                            step_cost=1,
+                            delta_f=1 + h_after_active - h_before,
+                        )
+                    )
+                    stats["individual_operators_legal"] = (
+                        int(stats["individual_operators_legal"]) + 1
+                    )
+
+                    if target == goal:
+                        # Commit permanently. If already at the goal and waiting,
+                        # the commitment time is the current time, so the step
+                        # costs zero. Reaching the goal from elsewhere costs one.
+                        finish_step_cost = 0 if source == goal else 1
+                        operators.append(
+                            _Operator(
+                                target=target,
+                                next_finished=True,
+                                step_cost=finish_step_cost,
+                                delta_f=finish_step_cost - h_before,
+                            )
+                        )
+                        stats["individual_operators_legal"] = (
+                            int(stats["individual_operators_legal"]) + 1
+                        )
+
+            # Consistent SIC should make all deltas nonnegative. Keep a hard
+            # assertion because EPEA*'s suffix DP relies on that property.
+            for operator in operators:
+                if operator.delta_f < 0:
+                    raise AssertionError(
+                        "Negative delta-f encountered; the SIC heuristic should be consistent"
+                    )
+
+            # Exact duplicates may occur only in unusual graph encodings. Keep
+            # the distinct (target, finished, cost, delta) operators.
+            operators = list(dict.fromkeys(operators))
+            operators.sort(
+                key=lambda op: (
+                    op.delta_f,
+                    op.target != goal,
+                    not op.next_finished,
+                    op.target == source,
+                    repr(op.target),
+                )
+            )
+            if not operators:
+                record.operators = tuple()
+                record.suffix_possible = tuple()
+                record.achievable_delta_fs = tuple()
+                return
+            per_agent.append(tuple(operators))
+
+        # suffix_possible[i] is the set of delta-f sums achievable using agents
+        # i..n-1. This is the direct Python counterpart of fLookup plus the
+        # recursive existsChildForF method in WorldStateForPartialExpansion.
+        suffix: List[Set[int]] = [set() for _ in range(self.num_agents + 1)]
+        suffix[self.num_agents].add(0)
+        for i in range(self.num_agents - 1, -1, -1):
+            self._check_deadline_periodically()
+            values = suffix[i]
+            for operator in per_agent[i]:
+                for remaining in suffix[i + 1]:
+                    self._check_deadline_periodically()
+                    values.add(operator.delta_f + remaining)
+
+        record.operators = tuple(per_agent)
+        record.suffix_possible = tuple(frozenset(values) for values in suffix)
+        record.achievable_delta_fs = tuple(sorted(suffix[0]))
+
+    def _generate_target_children(
         self,
-        config: JointConfig,
-        g: int,
-        target_f: int,
-    ) -> Tuple[List[Tuple[JointConfig, int, int]], Optional[int], _SelectionMetrics]:
-        if self.objective == "sum_of_loss":
-            return self._select_soc_successors(config, g, target_f)
-        return self._select_makespan_successors(config, g, target_f)
+        record: _Record,
+        target_delta_f: int,
+        stats: Dict[str, object],
+    ) -> Iterator[Tuple[JointConfig, int, int]]:
+        """Generate only joint operators with the requested total delta-f."""
+        operators = record.operators
+        suffix_possible = record.suffix_possible
+        if operators is None or suffix_possible is None:
+            raise AssertionError("OSF tables are missing")
+        if not operators:
+            return
 
-    def _select_soc_successors(
-        self,
-        config: JointConfig,
-        g: int,
-        target_f: int,
-    ) -> Tuple[List[Tuple[JointConfig, int, int]], Optional[int], _SelectionMetrics]:
-        """Standalone OSF for the additive sum-of-loss objective."""
+        assigned: List[Optional[Vertex]] = [None] * self.num_agents
+        occupied: Set[Vertex] = set()
 
-        options: List[List[Tuple[Vertex, int]]] = []
-        current_h_values: List[int] = []
-
-        for i, current in enumerate(config):
-            h_current = self.dist_to_goal[i].get(current, _INF)
-            current_h_values.append(h_current)
-            agent_options: List[Tuple[Vertex, int]] = []
-
-            for target in self._individual_targets(current):
-                h_next = self.dist_to_goal[i].get(target)
-                if h_next is None:
-                    continue
-                step = self._agent_step_cost(i, current, target)
-                delta_f = step + h_next - h_current
-                if delta_f < 0:
-                    raise RuntimeError("The single-agent distance heuristic is inconsistent")
-                agent_options.append((target, delta_f))
-
-            if not agent_options:
-                return [], None, _SelectionMetrics()
-            options.append(agent_options)
-
-        base_f = g + sum(current_h_values)
-        requested_delta = target_f - base_f
-
-        # All sums that are possible before collision filtering.
-        achievable: Set[int] = {0}
-        for agent_options in options:
-            achievable = {
-                prefix + delta
-                for prefix in achievable
-                for _target, delta in agent_options
-            }
-
-        candidate_deltas = sorted(delta for delta in achievable if delta >= requested_delta)
-        metrics = _SelectionMetrics()
-        selected: List[JointConfig] = []
-        next_f: Optional[int] = None
-
-        for delta in candidate_deltas:
-            collect = delta == requested_delta
-            configs = self._enumerate_soc_layer(
-                config=config,
-                options=options,
-                required_delta=delta,
-                collect_all=collect,
-                metrics=metrics,
+        def recurse(
+            agent_index: int,
+            remaining_delta: int,
+            next_mask: int,
+            accumulated_cost: int,
+        ) -> Iterator[Tuple[JointConfig, int, int]]:
+            self._check_deadline_periodically()
+            stats["operator_nodes_expanded"] = (
+                int(stats["operator_nodes_expanded"]) + 1
             )
 
-            if collect:
-                selected = configs
-            elif configs:
-                next_f = base_f + delta
-                break
+            if agent_index == self.num_agents:
+                if remaining_delta == 0:
+                    yield tuple(assigned), next_mask, accumulated_cost  # type: ignore[arg-type]
+                return
 
-        children = [
-            (
-                successor,
-                self.edge_cost(config, successor),
-                self.heuristic(successor),
-            )
-            for successor in selected
-        ]
-        return children, next_f, metrics
+            if remaining_delta not in suffix_possible[agent_index]:
+                stats["osf_suffix_prunes"] = int(stats["osf_suffix_prunes"]) + 1
+                return
 
-    def _enumerate_soc_layer(
-        self,
-        config: JointConfig,
-        options: Sequence[Sequence[Tuple[Vertex, int]]],
-        required_delta: int,
-        collect_all: bool,
-        metrics: _SelectionMetrics,
-    ) -> List[JointConfig]:
-        """Enumerate valid joint moves at one exact additive delta-f layer."""
-
-        n = self.num_agents
-        suffix_sums: List[Set[int]] = [set() for _ in range(n + 1)]
-        suffix_sums[n] = {0}
-        for i in range(n - 1, -1, -1):
-            suffix_sums[i] = {
-                delta + suffix
-                for _target, delta in options[i]
-                for suffix in suffix_sums[i + 1]
-            }
-
-        if required_delta not in suffix_sums[0]:
-            return []
-
-        assignment: List[Optional[Vertex]] = [None] * n
-        occupied_next: Set[Vertex] = set()
-        result: List[JointConfig] = []
-
-        def dfs(i: int, accumulated_delta: int) -> bool:
-            metrics.operator_nodes += 1
-            if metrics.operator_nodes & 1023 == 0:
-                self._check_deadline()
-
-            if i == n:
-                metrics.complete_assignments += 1
-                if accumulated_delta != required_delta:
-                    return False
-                result.append(tuple(assignment))  # type: ignore[arg-type]
-                return not collect_all
-
-            remaining = required_delta - accumulated_delta
-            if remaining not in suffix_sums[i]:
-                return False
-
-            for target, delta in options[i]:
-                new_sum = accumulated_delta + delta
-                residual = required_delta - new_sum
-                if residual not in suffix_sums[i + 1]:
+            source = record.config[agent_index]
+            for operator in operators[agent_index]:
+                self._check_deadline_periodically()
+                delta = operator.delta_f
+                if delta > remaining_delta:
+                    continue
+                if remaining_delta - delta not in suffix_possible[agent_index + 1]:
+                    stats["osf_suffix_prunes"] = int(stats["osf_suffix_prunes"]) + 1
                     continue
 
-                if target in occupied_next:
-                    metrics.collision_prunes += 1
+                target = operator.target
+                if target in occupied:
+                    stats["collision_prunes"] = int(stats["collision_prunes"]) + 1
                     continue
 
                 swap = False
-                for j in range(i):
-                    previous_target = assignment[j]
-                    if config[i] == previous_target and config[j] == target:
+                for previous in range(agent_index):
+                    previous_target = assigned[previous]
+                    if (
+                        previous_target == source
+                        and target == record.config[previous]
+                        and target != source
+                    ):
                         swap = True
                         break
                 if swap:
-                    metrics.collision_prunes += 1
+                    stats["collision_prunes"] = int(stats["collision_prunes"]) + 1
                     continue
 
-                assignment[i] = target
-                occupied_next.add(target)
-                stop = dfs(i + 1, new_sum)
-                occupied_next.remove(target)
-                assignment[i] = None
+                assigned[agent_index] = target
+                occupied.add(target)
+                mask = next_mask
+                if operator.next_finished:
+                    mask |= 1 << agent_index
+                else:
+                    mask &= ~(1 << agent_index)
 
-                if stop:
-                    return True
+                yield from recurse(
+                    agent_index + 1,
+                    remaining_delta - delta,
+                    mask,
+                    accumulated_cost + operator.step_cost,
+                )
 
-            return False
+                occupied.remove(target)
+                assigned[agent_index] = None
 
-        dfs(0, 0)
-        return result
+        yield from recurse(0, target_delta_f, record.finished_mask, 0)
 
-    def _select_makespan_successors(
-        self,
-        config: JointConfig,
-        g: int,
-        target_f: int,
-    ) -> Tuple[List[Tuple[JointConfig, int, int]], Optional[int], _SelectionMetrics]:
-        """OSF for makespan, grouped by the successor's maximum distance."""
-
-        options: List[List[Tuple[Vertex, int]]] = []
-        possible_h_values: Set[int] = set()
-
-        for i, current in enumerate(config):
-            agent_options: List[Tuple[Vertex, int]] = []
-            for target in self._individual_targets(current):
-                h_next = self.dist_to_goal[i].get(target)
-                if h_next is None:
-                    continue
-                agent_options.append((target, h_next))
-                possible_h_values.add(h_next)
-            if not agent_options:
-                return [], None, _SelectionMetrics()
-            options.append(agent_options)
-
-        possible_f_values = sorted(
-            g + 1 + h_value
-            for h_value in possible_h_values
-            if g + 1 + h_value >= target_f
-        )
-
-        metrics = _SelectionMetrics()
-        selected: List[JointConfig] = []
-        next_f: Optional[int] = None
-
-        for child_f in possible_f_values:
-            required_max_h = child_f - g - 1
-            collect = child_f == target_f
-            configs = self._enumerate_makespan_layer(
-                config=config,
-                options=options,
-                required_max_h=required_max_h,
-                collect_all=collect,
-                metrics=metrics,
-            )
-
-            if collect:
-                selected = configs
-            elif configs:
-                next_f = child_f
-                break
-
-        children = [
-            (successor, 1, self.heuristic(successor))
-            for successor in selected
-        ]
-        return children, next_f, metrics
-
-    def _enumerate_makespan_layer(
-        self,
-        config: JointConfig,
-        options: Sequence[Sequence[Tuple[Vertex, int]]],
-        required_max_h: int,
-        collect_all: bool,
-        metrics: _SelectionMetrics,
-    ) -> List[JointConfig]:
-        """Enumerate valid joint moves with exact successor max-distance."""
-
-        n = self.num_agents
-
-        # Every remaining agent must have an option no larger than the target.
-        suffix_can_stay_below = [True] * (n + 1)
-        for i in range(n - 1, -1, -1):
-            suffix_can_stay_below[i] = (
-                suffix_can_stay_below[i + 1]
-                and any(h <= required_max_h for _target, h in options[i])
-            )
-        if not suffix_can_stay_below[0]:
-            return []
-
-        assignment: List[Optional[Vertex]] = [None] * n
-        occupied_next: Set[Vertex] = set()
-        result: List[JointConfig] = []
-
-        def dfs(i: int, current_max_h: int) -> bool:
-            metrics.operator_nodes += 1
-            if metrics.operator_nodes & 1023 == 0:
-                self._check_deadline()
-
-            if current_max_h > required_max_h:
-                return False
-            if i == n:
-                metrics.complete_assignments += 1
-                if current_max_h != required_max_h:
-                    return False
-                result.append(tuple(assignment))  # type: ignore[arg-type]
-                return not collect_all
-
-            for target, h_next in options[i]:
-                if h_next > required_max_h:
-                    continue
-                if target in occupied_next:
-                    metrics.collision_prunes += 1
-                    continue
-
-                swap = False
-                for j in range(i):
-                    previous_target = assignment[j]
-                    if config[i] == previous_target and config[j] == target:
-                        swap = True
-                        break
-                if swap:
-                    metrics.collision_prunes += 1
-                    continue
-
-                assignment[i] = target
-                occupied_next.add(target)
-                stop = dfs(i + 1, max(current_max_h, h_next))
-                occupied_next.remove(target)
-                assignment[i] = None
-
-                if stop:
-                    return True
-
-            return False
-
-        dfs(0, -1)
-        return result
+    @staticmethod
+    def _next_achievable_delta(
+        achievable: Sequence[int], current: int
+    ) -> Optional[int]:
+        for value in achievable:
+            if value > current:
+                return value
+        return None
 
     # ------------------------------------------------------------------
-    # Cost, heuristic, solution, and validation helpers
+    # Costs, heuristic, validation, and reconstruction
     # ------------------------------------------------------------------
 
-    def _individual_targets(self, current: Vertex) -> Iterable[Vertex]:
-        yield current
-        yield from self.graph[current]
+    def _heuristic(self, config: JointConfig, finished_mask: int) -> int:
+        total = 0
+        for i, vertex in enumerate(config):
+            if finished_mask & (1 << i):
+                continue
+            distance = self.dist_to_goal[i].get(vertex)
+            if distance is None:
+                return _UNREACHABLE
+            total += distance
+        return total
 
-    def _agent_step_cost(self, i: int, current: Vertex, target: Vertex) -> int:
-        if current == self.goal_config[i] and target == self.goal_config[i]:
-            return 0
-        return 1
-
-    def edge_cost(self, q_from: JointConfig, q_to: JointConfig) -> int:
-        if self.objective == "makespan":
-            return 1
-        return sum(
-            self._agent_step_cost(i, q_from[i], q_to[i])
-            for i in range(self.num_agents)
+    def _goal_test(self, record: _Record) -> bool:
+        return (
+            record.finished_mask == self.all_finished_mask
+            and record.config == self.goal_config
         )
 
-    def heuristic(self, config: JointConfig) -> int:
-        distances = [
-            self.dist_to_goal[i].get(config[i], _INF)
-            for i in range(self.num_agents)
-        ]
-        if self.objective == "makespan":
-            return max(distances, default=0)
-        return sum(distances)
+    def _reconstruct(
+        self,
+        goal_key: StateKey,
+        records: Dict[StateKey, _Record],
+    ) -> JointPath:
+        path: JointPath = []
+        key: Optional[StateKey] = goal_key
+        seen: Set[StateKey] = set()
+        while key is not None:
+            self._check_deadline_periodically()
+            if key in seen:
+                raise RuntimeError("A parent cycle was created in EPEA*")
+            seen.add(key)
+            record = records[key]
+            path.append(record.config)
+            key = record.parent
+        path.reverse()
+        return path
 
     def path_cost(self, path: Sequence[JointConfig]) -> int:
-        return sum(
-            self.edge_cost(path[t], path[t + 1])
-            for t in range(len(path) - 1)
-        )
+        """Return permanent-arrival SOC for a complete joint path."""
+        return self._permanent_arrival_cost(path)[0]
+
+    def _permanent_arrival_cost(
+        self, path: Sequence[JointConfig]
+    ) -> Tuple[int, List[int]]:
+        if not path:
+            raise ValueError("path must contain at least one joint configuration")
+        individual: List[int] = []
+        final_time = len(path) - 1
+        for i in range(self.num_agents):
+            goal = self.goal_config[i]
+            last_non_goal = -1
+            for t, config in enumerate(path):
+                if config[i] != goal:
+                    last_non_goal = t
+            arrival = 0 if last_non_goal < 0 else last_non_goal + 1
+            if arrival > final_time:
+                raise ValueError("path does not end with every agent at its goal")
+            individual.append(arrival)
+        return sum(individual), individual
+
+    def validate_joint_path(self, path: Sequence[JointConfig]) -> bool:
+        if (
+            not path
+            or tuple(path[0]) != self.start_config
+            or tuple(path[-1]) != self.goal_config
+        ):
+            return False
+        for q_from, q_to in zip(path, path[1:]):
+            if len(q_from) != self.num_agents or len(q_to) != self.num_agents:
+                return False
+            if len(set(q_to)) != self.num_agents:
+                return False
+            for i in range(self.num_agents):
+                if q_to[i] != q_from[i] and q_to[i] not in self.graph[q_from[i]]:
+                    return False
+            for i in range(self.num_agents):
+                for j in range(i + 1, self.num_agents):
+                    if (
+                        q_from[i] == q_to[j]
+                        and q_from[j] == q_to[i]
+                        and q_from[i] != q_to[i]
+                    ):
+                        return False
+        return True
 
     def unpack_joint_path(self, solution: Solution) -> JointPath:
         if not solution:
             return [tuple()]
         if len(solution) != 1:
-            raise ValueError("An EPEA* solution must contain exactly one meta-agent")
+            raise ValueError("An EPEA* solution must contain one joint path")
         return next(iter(solution.values()))
 
     def individual_paths(self, solution: Solution) -> Dict[int, List[Vertex]]:
@@ -738,95 +778,73 @@ class EPEAStar:
             for i, agent in enumerate(self.agents)
         }
 
-    def validate_joint_path(self, path: Sequence[JointConfig]) -> bool:
-        if not path:
-            return False
-        if tuple(path[0]) != self.start_config or tuple(path[-1]) != self.goal_config:
-            return False
-
-        for q_from, q_to in zip(path, path[1:]):
-            if len(q_from) != self.num_agents or len(q_to) != self.num_agents:
-                return False
-            if len(set(q_to)) != self.num_agents:
-                return False
-
-            for i in range(self.num_agents):
-                if q_to[i] != q_from[i] and q_to[i] not in self.graph[q_from[i]]:
-                    return False
-
-            for i in range(self.num_agents):
-                for j in range(i + 1, self.num_agents):
-                    if q_from[i] == q_to[j] and q_from[j] == q_to[i]:
-                        return False
-
-        return True
+    def _pack_solution(self, path: JointPath) -> Solution:
+        return {frozenset(self.agents): path}
 
     # ------------------------------------------------------------------
-    # Graph and bookkeeping helpers
+    # Graph and deadline helpers
     # ------------------------------------------------------------------
-
-    @staticmethod
-    def _normalize_objective(value: str) -> str:
-        key = value.strip().lower().replace("-", "_").replace(" ", "_")
-        if key in {"soc", "sum_of_costs", "sum_of_loss", "sol", "loss"}:
-            return "sum_of_loss"
-        if key in {"makespan", "mksp"}:
-            return "makespan"
-        raise ValueError("objective must be 'SOC'/'sum_of_loss' or 'makespan'")
 
     def _build_reverse_graph(self) -> Dict[Vertex, List[Vertex]]:
         reverse = {vertex: [] for vertex in self.graph}
         for source, neighbors in self.graph.items():
             for target in neighbors:
-                reverse[target].append(source)
+                reverse.setdefault(target, []).append(source)
         return reverse
 
     def _compute_distances_to_goal(self, goal: Vertex) -> Dict[Vertex, int]:
         distances = {goal: 0}
-        queue: Deque[Vertex] = deque([goal])
+        queue = deque([goal])
         while queue:
             vertex = queue.popleft()
-            for predecessor in self.reverse_graph[vertex]:
+            for predecessor in self.reverse_graph.get(vertex, ()):  # directed-safe
                 if predecessor in distances:
                     continue
                 distances[predecessor] = distances[vertex] + 1
                 queue.append(predecessor)
         return distances
 
-    def _reconstruct(
-        self,
-        records: Dict[JointConfig, _Record],
-        goal: JointConfig,
-    ) -> JointPath:
-        path: JointPath = []
-        current: Optional[JointConfig] = goal
-        seen: Set[JointConfig] = set()
-
-        while current is not None:
-            if current in seen:
-                raise RuntimeError("A parent cycle was created during EPEA* reopening")
-            seen.add(current)
-            path.append(current)
-            current = records[current].parent
-
-        path.reverse()
-        return path
-
-    def _pack_solution(self, path: JointPath) -> Solution:
-        return {frozenset(self.agents): path}
-
     def _check_deadline(self) -> None:
         if self._deadline is not None and time.perf_counter() >= self._deadline:
             raise _SearchTimeout
 
+    def _check_deadline_periodically(self) -> None:
+        self._inner_operations += 1
+        if self._inner_operations % self.deadline_check_interval == 0:
+            self._check_deadline()
 
-# A shorter alias is convenient in benchmark dispatch code.
+    def _finish_stats(
+        self, stats: Dict[str, object], started: float
+    ) -> Dict[str, object]:
+        now = time.perf_counter()
+        stats["elapsed_sec"] = now - started
+        if self._deadline is not None and now > self._deadline:
+            stats["timeout_overrun_sec"] = now - self._deadline
+        stats["total_expansions"] = (
+            int(stats["partial_expansions"])
+            + int(stats["operator_nodes_expanded"])
+        )
+        return stats
+
+    @staticmethod
+    def _normalize_objective(value: str) -> str:
+        key = value.strip().lower().replace("-", "_").replace(" ", "_")
+        if key in {"soc", "sum_of_costs", "sum_of_cost", "sum_of_loss", "sol", "loss"}:
+            return "soc"
+        if key in {"makespan", "mksp"}:
+            return "makespan"
+        raise ValueError("objective must be SOC/sum_of_costs")
+
+
+# Common spellings used in benchmark code.
 EPEA = EPEAStar
+EPEAstar = EPEAStar
 
 
 __all__ = [
     "EPEA",
     "EPEAStar",
+    "EPEAstar",
     "JointConfig",
     "JointPath",
     "MetaAgent",
