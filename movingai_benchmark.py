@@ -40,57 +40,22 @@ OFFICIAL_ARCHIVES = {
 DOWNLOAD_USER_AGENT = "CBSStar-MovingAI-Benchmark/1.0"
 
 BENCHMARK_MAPS = [
-    #"empty-16-16",
-    #"empty-32-32",
-    "random-32-32-10",  # (1)
-    #"random-32-32-20", 
-    #"random-64-64-20",
-    #"room-32-32-4",  # CBS/CBS* first
-    "warehouse-20-40-10-2-1",  # (2)
-    #"warehouse-20-40-10-2-2",  # CBS/CBS* first
-    #"maze-32-32-2",
-    #"maze-128-128-1",
-    #"den312d",
-    "den520d",    # (3)
-    #"ost003d"     # CBS/CBS* first  -> with k = 20, CBS timeouts
-    #"brc202d",    # CBS/CBS* first
-    #"orz900d"
+    #"random-32-32-10",
+    "warehouse-20-40-10-2-1",
+    #"den520d",
 ]
 
 # Map-specific agent counts. Add an entry for every selected map when
 # CONFIG["agent_counts"] is None. A common override can instead be supplied
 # through CONFIG["agent_counts"].
 AGENT_COUNTS_BY_MAP: Dict[str, List[int]] = {
-    "empty-16-16": [25],
-    "empty-32-32": [25],
-    "empty-48-48": [30],
-    #"random-32-32-10": list(range(5, 31, 5)), 
     "random-32-32-10": list(range(5, 41, 5)),
-    #"random-32-32-20": list(range(50, 401, 50)),    
-    "random-32-32-20": [40],
-    #"random-64-64-20": list(range(50, 1001, 50)),
-    "random-64-64-20": [40],
-    "room-32-32-4": [18],
-    #"warehouse-20-40-10-2-1": list(range(50, 1001, 50)),
-    #"warehouse-20-40-10-2-1": list(range(5, 41, 5)),
-    #"warehouse-20-40-10-2-1": list(range(5, 31, 5)), 
     "warehouse-20-40-10-2-1": list(range(5, 41, 5)),
-    "warehouse-20-40-10-2-2": list(range(5, 41, 5)),
     "maze-32-32-2": [13],
-    #"maze-128-128-1": list(range(50, 1001, 50)),
-    "maze-128-128-1": [6],
-    #"brc202d": list(range(50, 1001, 50)),
-    "den312d": list(range(5, 41, 5)),
-    #"den520d": list(range(5, 31, 5)), 
     "den520d": list(range(5, 41, 5)),
-    "ost003d": list(range(5, 41, 5)),
-    #"brc202d": list(range(5, 41, 5)),
-    "brc202d": [25],
-    "orz900d": [10]
 }
-SCENARIO_NUMBERS = list(range(1, 26))
-#SCENARIO_NUMBERS = list(range(1, 6))
-#SCENARIO_NUMBERS = list(range(1, 16))
+#SCENARIO_NUMBERS = list(range(1, 26))
+SCENARIO_NUMBERS = list(range(1, 6))
 
 ALGORITHMS = [
     "CBS",
@@ -137,7 +102,6 @@ CONFIG = {
         "ODrM*",
     ],
     "time_limit": 30.0,
-    #"time_limit": 60.0,
     "seed": 0,
 
     # Computing exact individual four-neighbor shortest paths can be expensive
@@ -906,49 +870,47 @@ def build_solver(
     """Import solver modules lazily."""
     if algorithm_name == "CBS":
         #from cbs_basic import CBS
-        #from cbs_optimized import CBS
-        from cbs_optimized_sum_of_loss import CBS
+        from cbs_optimized import CBS
         return CBS(
             graph=graph,
             starts=starts,
             goals=goals,
-            objective="SOC",
+            #objective="SOC",
+            objective="sum_of_loss",
             max_runtime_sec=time_limit_sec,
         )
 
     if algorithm_name == "CBS*":
         # Current CBS* implementation used by the unsolvable-instance experiments.
         #from cbs_star_basic import CBSStar
-        #from cbs_star_optimized import CBSStar
-        #from cbs_star_optimized_lazy_loop_detection import CBSStar
-        #from cbs_star_optimized_lazy_loop_detection_nonterminal import CBSStar
-        from cbs_star_optimized_lazy_loop_detection_nonterminal_fast import CBSStar
-        #from cbs_star_with_heuristics import CBSStar
-        #from cbs_star_optimized_merge_policies import CBSStar
+        from cbs_star_optimized import CBSStar
+        
         return CBSStar(
             graph=graph,
             starts=starts,
             goals=goals,
-            objective="SOC",
+            #objective="SOC",
+            objective="sum_of_loss",
             max_runtime_sec=time_limit_sec,
         )
 
     if algorithm_name in {"LaCAM", "LaCAM*"}:
         #from mapf_algos.lacam import LaCAM
-        from mapf_algos.lacam_solution_timeout import LaCAM
+        from mapf_algos.lacam import LaCAM
         return LaCAM(
             graph=graph,
             starts=starts,
             goals=goals,
             algorithm="lacam" if algorithm_name == "LaCAM" else "lacam_star",
-            objective="SOC",
+            #objective="SOC",
+            objective="sum_of_loss",
             max_runtime_sec=time_limit_sec,
             seed=solver_seed,
         )
 
     if algorithm_name == "EPEA*":
         #from mapf_algos.epea_star import EPEAStar
-        from mapf_algos.epea_star_sum_of_loss import EPEAStar
+        from mapf_algos.epea_star import EPEAStar
         return EPEAStar(
             graph=graph,
             starts=starts,
@@ -997,21 +959,6 @@ def compute_total_expansions(
 def empty_metric_values() -> dict:
     return {field: None for field in METRIC_FIELDS}
 
-
-def deterministic_solver_seed(
-    base_seed: int,
-    map_index: int,
-    scenario_index: int,
-    k: int,
-) -> int:
-    return (
-        base_seed
-        + 1_000_003 * map_index
-        + 10_007 * scenario_index
-        + 101 * k
-    )
-
-
 def run_algorithm(
     instance: dict,
     algorithm_name: str,
@@ -1052,7 +999,18 @@ def run_algorithm(
             time_limit_sec=time_limit_sec,
             solver_seed=solver_seed,
         )
-        solution, info = solver.solve()
+        try:
+            solution, info = solver.solve()
+        except Exception as exc:
+            print(f"CBS* exception: {type(exc).__name__}: {exc}")
+            traceback.print_exc()
+            solution = None
+            info = {
+                "status": "error",
+                "error_type": type(exc).__name__,
+                "error_message": str(exc),
+            }
+        #solution, info = solver.solve()
         runtime = time.perf_counter() - started
 
         final_cost = info.get("final_cost")
@@ -1477,12 +1435,7 @@ def run_benchmark(config: dict) -> None:
                     continue
 
                 for algorithm_name in values["algorithms"]:
-                    solver_seed = deterministic_solver_seed(
-                        int(values["seed"]),
-                        map_index,
-                        scenario_number,
-                        k,
-                    )
+                    solver_seed = int(values["seed"])
                     row = run_algorithm(
                         instance=instance,
                         algorithm_name=algorithm_name,

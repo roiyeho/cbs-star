@@ -21,8 +21,9 @@ Adapter changes:
 * one monotonic wall-clock deadline shared by every operation;
 * detailed benchmark statistics;
 * deterministic random seeds;
-* conventional LaCAM sum-of-loss reported as ``final_cost``;
-* permanent-arrival SOC reported separately for diagnostics.
+* conventional LaCAM sum-of-loss used internally by the search;
+* permanent-arrival SOC reported as ``final_cost``;
+* native sum-of-loss retained as ``sum_of_loss_cost``.
 
 Copyright (c) 2024 Keisuke Okumura
 
@@ -344,8 +345,9 @@ class LaCAM:
         official graph-rewiring refinement active until optimality, OPEN
         exhaustion, or timeout.
     objective:
-        Only conventional LaCAM sum-of-loss/SOC is supported. A goal-to-goal
-        wait costs zero even if the agent later leaves the goal.
+        SOC aliases are accepted for interface compatibility. The search uses
+        LaCAM's native sum-of-loss objective, while ``final_cost`` reports the
+        permanent-arrival SOC of the returned solution.
     max_runtime_sec:
         Optional shared monotonic wall-clock limit.
     seed:
@@ -439,6 +441,7 @@ class LaCAM:
                 optimal=True,
                 timed_out=False,
                 final_cost=0,
+                sum_of_loss_cost=0,
                 permanent_arrival_soc=0,
                 costs_agree=True,
                 generated=1,
@@ -691,12 +694,19 @@ class LaCAM:
             sum_of_loss_cost = self.path_cost(path)
             soc_cost = self.permanent_arrival_soc(path)
 
-            # Report permanent-arrival SOC for comparison with the other algorithms.
-            #self._stats["final_cost"] = soc_cost
-            self._stats["final_cost"] = sum_of_loss_cost
+            # LaCAM/LaCAM* still search under their native sum-of-loss
+            # objective. For cross-algorithm evaluation, report the
+            # permanent-arrival SOC of the returned solution as final_cost.
+            self._stats["final_cost"] = soc_cost
             self._stats["sum_of_loss_cost"] = sum_of_loss_cost
             self._stats["permanent_arrival_soc"] = soc_cost
             self._stats["costs_agree"] = sum_of_loss_cost == soc_cost
+
+            if verbose:
+                log.append(
+                    f"solved with sum-of-loss={sum_of_loss_cost}; "
+                    f"reported SOC={soc_cost}"
+                )
 
             if flg_star:
                 # Natural OPEN exhaustion proves optimality for the cumulative
@@ -731,13 +741,22 @@ class LaCAM:
                 path = self._backtrack(goal_node)
                 sum_of_loss_cost = self.path_cost(path)
                 soc_cost = self.permanent_arrival_soc(path)
-
-                self._stats["status"] = "solution"
+                # Distinguish a completed optimal/first-solution return from
+                # an incumbent returned because the time limit expired.
+                #self._stats["status"] = "solution_timeout"
+                self._stats["status"] = "solution_t"
                 self._stats["termination_reason"] = "timeout_with_incumbent"
                 self._stats["final_cost"] = soc_cost
                 self._stats["sum_of_loss_cost"] = sum_of_loss_cost
                 self._stats["permanent_arrival_soc"] = soc_cost
                 self._stats["costs_agree"] = sum_of_loss_cost == soc_cost
+
+                if verbose:
+                    log.append(
+                        f"timeout incumbent: sum-of-loss={sum_of_loss_cost}; "
+                        f"reported SOC={soc_cost}"
+                    )
+
                 return self._pack_solution(path), self._stats
 
             self._stats["status"] = "timeout"
@@ -802,7 +821,7 @@ class LaCAM:
         )
 
     def permanent_arrival_soc(self, path: Sequence[JointConfig]) -> int:
-        """Compute the stronger permanent-arrival SOC for diagnostics."""
+        """Compute permanent-arrival SOC for reporting and evaluation."""
         if not path:
             return 0
 
@@ -893,12 +912,16 @@ class LaCAM:
             "algorithm": self.algorithm,
             "implementation": "official_pylacam_pibt_adapter",
             "objective": self.objective,
+            "search_objective": "sum_of_loss",
+            "reported_cost_objective": "SOC",
+            "optimal_for": "sum_of_loss",
             "optimal": False,
             "timed_out": False,
             "termination_reason": None,
             "elapsed_sec": 0.0,
             "timeout_overrun_sec": 0.0,
             "final_cost": None,
+            "sum_of_loss_cost": None,
             "permanent_arrival_soc": None,
             "costs_agree": None,
             "initial_solution_cost": None,

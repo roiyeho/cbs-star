@@ -70,6 +70,10 @@ class CTNode:
 class CBS:
     """Standard Conflict-Based Search with implementation-level optimizations.
 
+    For the sum-of-loss objective, every transition costs one except a
+    goal-to-goal wait, which costs zero even if the agent later leaves its goal.
+    The low-level search and CT ordering both use this transition-based cost.
+
     This remains standard CBS: every CT child adds one constraint to one agent,
     and the low-level search replans only that single agent. Joint operator
     decomposition is therefore not applicable because the low-level state is a
@@ -90,19 +94,28 @@ class CBS:
         graph: Dict[Vertex, List[Vertex]],
         starts: Dict[int, Vertex],
         goals: Dict[int, Vertex],
-        objective: str = "SOC",
+        objective: str = "SOL",
         max_runtime_sec: Optional[float] = None,
     ):
         if set(starts) != set(goals):
             raise ValueError("starts and goals must contain the same agents")
 
-        if objective not in {"SOC", "makespan"}:
+        objective_key = objective.strip().lower().replace("-", "_")
+        if objective_key in {"sol", "sum_of_loss", "loss"}:
+            normalized_objective = "SOL"
+        elif objective_key == "soc":
+            # Backward-compatible alias for existing experiment drivers.
+            # This implementation now optimizes sum-of-loss.
+            normalized_objective = "SOL"
+        elif objective_key == "makespan":
+            normalized_objective = "makespan"
+        else:
             raise ValueError(f"Unknown objective: {objective}")
 
         self.graph = {v: list(dict.fromkeys(nbrs)) for v, nbrs in graph.items()}
         self.starts = dict(starts)
         self.goals = dict(goals)
-        self.objective = objective
+        self.objective = normalized_objective
         self.max_runtime_sec = max_runtime_sec
         self.agents = tuple(sorted(starts))
 
@@ -164,18 +177,46 @@ class CBS:
     def heuristic(self, agent: int, vertex: Vertex) -> int:
         return self.dist_to_goal[agent].get(vertex, 10**9)
 
-    @staticmethod
-    def path_cost(path: Path) -> int:
-        return len(path) - 1
+    def transition_cost(
+        self,
+        agent: int,
+        source: Vertex,
+        target: Vertex,
+    ) -> int:
+        """Return the cost of one single-agent transition.
+
+        Under sum-of-loss, a goal-to-goal wait costs zero; every other
+        transition costs one. Makespan uses unit transition costs.
+        """
+        if self.objective == "makespan":
+            return 1
+
+        goal = self.goals[agent]
+        return 0 if source == goal and target == goal else 1
+
+    def path_cost(self, agent: int, path: Path) -> int:
+        if self.objective == "makespan":
+            return len(path) - 1
+
+        return sum(
+            self.transition_cost(agent, path[t], path[t + 1])
+            for t in range(len(path) - 1)
+        )
 
     def solution_cost(self, paths: Dict[int, Path]) -> int:
         if not paths:
             return 0
 
-        if self.objective == "SOC":
-            return sum(self.path_cost(path) for path in paths.values())
+        if self.objective == "SOL":
+            return sum(
+                self.path_cost(agent, path)
+                for agent, path in paths.items()
+            )
 
-        return max(self.path_cost(path) for path in paths.values())
+        return max(
+            self.path_cost(agent, path)
+            for agent, path in paths.items()
+        )
 
     @staticmethod
     def loc(path: Sequence[Vertex], t: int) -> Vertex:
@@ -343,7 +384,7 @@ class CBS:
                 )
 
             for target in self.graph.get(vertex, ()):
-                new_g = g + 1
+                new_g = g + self.transition_cost(agent, vertex, target)
 
                 if new_g >= best_g.get(target, 10**18):
                     continue
@@ -438,7 +479,7 @@ class CBS:
                 if suffix is not None:
                     prefix = self._reconstruct_timed_path(parent, state)
                     candidate = prefix + suffix[1:]
-                    candidate_cost = g + self.path_cost(suffix)
+                    candidate_cost = g + self.path_cost(agent, suffix)
 
                     if candidate_cost < best_cost:
                         best_path = candidate
@@ -461,7 +502,7 @@ class CBS:
                     continue
 
                 next_state = (target, t + 1)
-                new_g = g + 1
+                new_g = g + self.transition_cost(agent, vertex, target)
 
                 if new_g >= best_g.get(next_state, 10**18):
                     continue
@@ -746,6 +787,26 @@ class CBS:
         def make_info(status: str) -> Dict[str, object]:
             return {
                 "status": status,
+                "objective": (
+                    "sum_of_loss"
+                    if self.objective == "SOL"
+                    else "makespan"
+                ),
+                "search_objective": (
+                    "sum_of_loss"
+                    if self.objective == "SOL"
+                    else "makespan"
+                ),
+                "reported_cost_objective": (
+                    "sum_of_loss"
+                    if self.objective == "SOL"
+                    else "makespan"
+                ),
+                "optimal_for": (
+                    "sum_of_loss"
+                    if self.objective == "SOL"
+                    else "makespan"
+                ),
                 "ct_expansions": ct_expansions,
                 "high_level_expansions": ct_expansions,
                 "generated": generated,
@@ -783,6 +844,9 @@ class CBS:
                     "no_solution_at_root",
                 },
                 "final_cost": final_cost,
+                "sum_of_loss_cost": (
+                    final_cost if self.objective == "SOL" else None
+                ),
                 "log": log,
             }
 

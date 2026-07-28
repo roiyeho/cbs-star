@@ -16,16 +16,16 @@ and ``WorldStateForPartialExpansion``:
 
 The public interface matches the other solvers in this project::
 
-    solver = EPEAStar(graph, starts, goals, objective="SOL", max_runtime_sec=30)
+    solver = EPEAStar(graph, starts, goals, objective="SOC", max_runtime_sec=30)
     solution, info = solver.solve()
 
 The returned solution has the shape::
 
     {frozenset(all_agent_ids): [joint_config_0, joint_config_1, ...]}
 
-This port optimizes the memoryless sum-of-loss objective used by LaCAM*
-and ODrM*.  Each agent incurs unit cost for a transition unless it waits at
-its goal; a goal-to-goal wait costs zero even if the agent later leaves.
+This port uses the permanent-arrival interpretation of sum of costs.  A
+finished-agent mask makes this objective explicit and finite: an unfinished
+agent may visit or leave its goal, while a finished agent must remain there.
 """
 
 from collections import deque
@@ -53,7 +53,7 @@ MetaAgent = FrozenSet[int]
 JointConfig = Tuple[Vertex, ...]
 JointPath = List[JointConfig]
 Solution = Dict[MetaAgent, JointPath]
-StateKey = JointConfig
+StateKey = Tuple[JointConfig, int]
 
 _INF = 10**18
 _UNREACHABLE = 10**12
@@ -68,6 +68,7 @@ class _Operator:
     """One single-agent operator considered by the EPEA* OSF."""
 
     target: Vertex
+    next_finished: bool
     step_cost: int
     delta_f: int
 
@@ -75,6 +76,7 @@ class _Operator:
 @dataclass(slots=True)
 class _Record:
     config: JointConfig
+    finished_mask: int
     g: int
     h: int
     parent: Optional[StateKey]
@@ -92,7 +94,7 @@ class _Record:
 
     @property
     def key(self) -> StateKey:
-        return self.config
+        return self.config, self.finished_mask
 
     @property
     def static_f(self) -> int:
@@ -126,9 +128,8 @@ class EPEAStar:
     starts, goals:
         Maps from integer agent IDs to vertices. They must have identical keys.
     objective:
-        ``"SOL"``/``"sum_of_loss"`` are accepted. ``"SOC"`` remains a
-        backward-compatible alias used by the benchmark interface. Makespan is
-        intentionally rejected.
+        ``"SOC"`` and common sum-of-cost aliases are accepted.  The original
+        MAPF EPEA* code is an SOC solver; makespan is intentionally rejected.
     max_runtime_sec:
         Optional wall-clock limit shared by OPEN processing, OSF construction,
         dynamic programming, successor generation, and path reconstruction.
@@ -147,8 +148,8 @@ class EPEAStar:
         deadline_check_interval: int = 128,
     ) -> None:
         self.objective = self._normalize_objective(objective)
-        if self.objective != "sol":
-            raise ValueError("This EPEAStar port supports only sum of loss (SOL).")
+        if self.objective != "soc":
+            raise ValueError("This EPEAStar port supports only sum of costs (SOC).")
 
         if max_runtime_sec is not None and max_runtime_sec <= 0:
             raise ValueError("max_runtime_sec must be positive or None")
@@ -188,6 +189,7 @@ class EPEAStar:
 
         self.start_config: JointConfig = tuple(self.starts[a] for a in self.agents)
         self.goal_config: JointConfig = tuple(self.goals[a] for a in self.agents)
+        self.all_finished_mask = (1 << self.num_agents) - 1
 
         self.reverse_graph = self._build_reverse_graph()
         self.dist_to_goal: Tuple[Dict[Vertex, int], ...] = tuple(
@@ -220,17 +222,13 @@ class EPEAStar:
         stats: Dict[str, object] = {
             "status": "running",
             "algorithm": "epea_star_stern_port",
-            "objective": "sum_of_loss",
-            "search_objective": "sum_of_loss",
-            "reported_cost_objective": "sum_of_loss",
-            "optimal_for": "sum_of_loss",
+            "objective": "SOC",
+            "soc_semantics": "permanent_arrival",
             "optimal": False,
             "timed_out": False,
             "elapsed_sec": 0.0,
             "timeout_overrun_sec": 0.0,
             "final_cost": None,
-            "sum_of_loss_cost": None,
-            "permanent_arrival_soc": None,
             # Existing benchmark-compatible EPEA* counters.
             "partial_expansions": 0,
             "full_expansions": 0,
@@ -268,8 +266,6 @@ class EPEAStar:
                     status="solution",
                     optimal=True,
                     final_cost=0,
-                    sum_of_loss_cost=0,
-                    permanent_arrival_soc=0,
                     generated=1,
                     explored=1,
                     generated_standard_states=1,
@@ -285,9 +281,10 @@ class EPEAStar:
                 stats.update(status="no_solution", optimal=True)
                 return None, self._finish_stats(stats, started)
 
-            root_h = self._heuristic(self.start_config)
+            root_h = self._heuristic(self.start_config, 0)
             root = _Record(
                 config=self.start_config,
+                finished_mask=0,
                 g=0,
                 h=root_h,
                 parent=None,
@@ -352,24 +349,21 @@ class EPEAStar:
                     log.append(
                         "EPEA* pop "
                         f"g={record.g} h={record.h} "
-                        f"target_df={record.target_delta_f} F={record.stored_f}"
+                        f"target_df={record.target_delta_f} F={record.stored_f} "
+                        f"finished={record.finished_mask:#x}"
                     )
 
                 if self._goal_test(record):
                     path = self._reconstruct(record.key, records)
-                    true_cost, individual_costs = self._sum_of_loss_cost(path)
-                    permanent_arrival_soc, _ = self._permanent_arrival_cost(path)
+                    true_cost, individual_costs = self._permanent_arrival_cost(path)
                     if true_cost != record.g:
                         raise AssertionError(
-                            "Internal EPEA* g="
-                            f"{record.g} but reconstructed sum-of-loss={true_cost}"
+                            f"Internal EPEA* g={record.g} but reconstructed SOC={true_cost}"
                         )
                     stats.update(
                         status="solution",
                         optimal=True,
                         final_cost=true_cost,
-                        sum_of_loss_cost=true_cost,
-                        permanent_arrival_soc=permanent_arrival_soc,
                         solution_depth=len(path) - 1,
                         individual_costs=individual_costs,
                     )
@@ -396,7 +390,7 @@ class EPEAStar:
                     int(stats["max_target_delta_f"]), current_target
                 )
 
-                for successor_config, step_cost in self._generate_target_children(
+                for successor_config, successor_mask, step_cost in self._generate_target_children(
                     record, current_target, stats
                 ):
                     self._check_deadline_periodically()
@@ -405,15 +399,16 @@ class EPEAStar:
                     )
                     stats["successors_generated"] = int(stats["successors_generated"]) + 1
 
-                    successor_key = successor_config
+                    successor_key = (successor_config, successor_mask)
                     new_g = record.g + step_cost
                     successor_record = records.get(successor_key)
 
                     if successor_record is None:
                         successor_record = _Record(
                             config=successor_config,
+                            finished_mask=successor_mask,
                             g=new_g,
-                            h=self._heuristic(successor_config),
+                            h=self._heuristic(successor_config, successor_mask),
                             parent=record.key,
                         )
                         records[successor_key] = successor_record
@@ -479,47 +474,85 @@ class EPEAStar:
             self._check_deadline_periodically()
             source = record.config[i]
             goal = self.goal_config[i]
-            h_before = self.dist_to_goal[i].get(source, _UNREACHABLE)
+            finished = bool(record.finished_mask & (1 << i))
+            h_before = 0 if finished else self.dist_to_goal[i].get(source, _UNREACHABLE)
 
             operators: List[_Operator] = []
-            for target in self.moves[source]:
-                self._check_deadline_periodically()
-                stats["individual_operators_considered"] = (
-                    int(stats["individual_operators_considered"]) + 1
-                )
-
-                h_after = self.dist_to_goal[i].get(target, _UNREACHABLE)
-                if h_after >= _UNREACHABLE:
-                    continue
-
-                # Sum-of-loss is memoryless: only a goal-to-goal wait is free.
-                step_cost = 0 if source == goal and target == goal else 1
-                delta_f = step_cost + h_after - h_before
+            if finished:
+                # Finished agents are committed to permanent goal waiting.
+                if source != goal:
+                    raise AssertionError("Finished agent is not at its goal")
                 operators.append(
                     _Operator(
-                        target=target,
-                        step_cost=step_cost,
-                        delta_f=delta_f,
+                        target=source,
+                        next_finished=True,
+                        step_cost=0,
+                        delta_f=0,
                     )
+                )
+                stats["individual_operators_considered"] = (
+                    int(stats["individual_operators_considered"]) + 1
                 )
                 stats["individual_operators_legal"] = (
                     int(stats["individual_operators_legal"]) + 1
                 )
+            else:
+                for target in self.moves[source]:
+                    self._check_deadline_periodically()
+                    stats["individual_operators_considered"] = (
+                        int(stats["individual_operators_considered"]) + 1
+                    )
+                    h_after_active = self.dist_to_goal[i].get(target, _UNREACHABLE)
+                    if h_after_active >= _UNREACHABLE:
+                        continue
 
-            # SIC remains consistent under the sum-of-loss transition cost.
-            # EPEA*'s suffix DP requires nonnegative delta-f values.
+                    # Stay active. This includes temporary goal visits and
+                    # temporary waits at the goal; each elapsed step costs one.
+                    operators.append(
+                        _Operator(
+                            target=target,
+                            next_finished=False,
+                            step_cost=1,
+                            delta_f=1 + h_after_active - h_before,
+                        )
+                    )
+                    stats["individual_operators_legal"] = (
+                        int(stats["individual_operators_legal"]) + 1
+                    )
+
+                    if target == goal:
+                        # Commit permanently. If already at the goal and waiting,
+                        # the commitment time is the current time, so the step
+                        # costs zero. Reaching the goal from elsewhere costs one.
+                        finish_step_cost = 0 if source == goal else 1
+                        operators.append(
+                            _Operator(
+                                target=target,
+                                next_finished=True,
+                                step_cost=finish_step_cost,
+                                delta_f=finish_step_cost - h_before,
+                            )
+                        )
+                        stats["individual_operators_legal"] = (
+                            int(stats["individual_operators_legal"]) + 1
+                        )
+
+            # Consistent SIC should make all deltas nonnegative. Keep a hard
+            # assertion because EPEA*'s suffix DP relies on that property.
             for operator in operators:
                 if operator.delta_f < 0:
                     raise AssertionError(
-                        "Negative delta-f encountered; the SIC heuristic "
-                        "should be consistent for sum of loss"
+                        "Negative delta-f encountered; the SIC heuristic should be consistent"
                     )
 
+            # Exact duplicates may occur only in unusual graph encodings. Keep
+            # the distinct (target, finished, cost, delta) operators.
             operators = list(dict.fromkeys(operators))
             operators.sort(
                 key=lambda op: (
                     op.delta_f,
                     op.target != goal,
+                    not op.next_finished,
                     op.target == source,
                     repr(op.target),
                 )
@@ -553,7 +586,7 @@ class EPEAStar:
         record: _Record,
         target_delta_f: int,
         stats: Dict[str, object],
-    ) -> Iterator[Tuple[JointConfig, int]]:
+    ) -> Iterator[Tuple[JointConfig, int, int]]:
         """Generate only joint operators with the requested total delta-f."""
         operators = record.operators
         suffix_possible = record.suffix_possible
@@ -568,8 +601,9 @@ class EPEAStar:
         def recurse(
             agent_index: int,
             remaining_delta: int,
+            next_mask: int,
             accumulated_cost: int,
-        ) -> Iterator[Tuple[JointConfig, int]]:
+        ) -> Iterator[Tuple[JointConfig, int, int]]:
             self._check_deadline_periodically()
             stats["operator_nodes_expanded"] = (
                 int(stats["operator_nodes_expanded"]) + 1
@@ -577,7 +611,7 @@ class EPEAStar:
 
             if agent_index == self.num_agents:
                 if remaining_delta == 0:
-                    yield tuple(assigned), accumulated_cost  # type: ignore[arg-type]
+                    yield tuple(assigned), next_mask, accumulated_cost  # type: ignore[arg-type]
                 return
 
             if remaining_delta not in suffix_possible[agent_index]:
@@ -615,17 +649,23 @@ class EPEAStar:
 
                 assigned[agent_index] = target
                 occupied.add(target)
+                mask = next_mask
+                if operator.next_finished:
+                    mask |= 1 << agent_index
+                else:
+                    mask &= ~(1 << agent_index)
 
                 yield from recurse(
                     agent_index + 1,
                     remaining_delta - delta,
+                    mask,
                     accumulated_cost + operator.step_cost,
                 )
 
                 occupied.remove(target)
                 assigned[agent_index] = None
 
-        yield from recurse(0, target_delta_f, 0)
+        yield from recurse(0, target_delta_f, record.finished_mask, 0)
 
     @staticmethod
     def _next_achievable_delta(
@@ -640,9 +680,11 @@ class EPEAStar:
     # Costs, heuristic, validation, and reconstruction
     # ------------------------------------------------------------------
 
-    def _heuristic(self, config: JointConfig) -> int:
+    def _heuristic(self, config: JointConfig, finished_mask: int) -> int:
         total = 0
         for i, vertex in enumerate(config):
+            if finished_mask & (1 << i):
+                continue
             distance = self.dist_to_goal[i].get(vertex)
             if distance is None:
                 return _UNREACHABLE
@@ -650,7 +692,10 @@ class EPEAStar:
         return total
 
     def _goal_test(self, record: _Record) -> bool:
-        return record.config == self.goal_config
+        return (
+            record.finished_mask == self.all_finished_mask
+            and record.config == self.goal_config
+        )
 
     def _reconstruct(
         self,
@@ -672,30 +717,12 @@ class EPEAStar:
         return path
 
     def path_cost(self, path: Sequence[JointConfig]) -> int:
-        """Return the sum-of-loss cost of a complete joint path."""
-        return self._sum_of_loss_cost(path)[0]
-
-    def _sum_of_loss_cost(
-        self, path: Sequence[JointConfig]
-    ) -> Tuple[int, List[int]]:
-        if not path:
-            raise ValueError("path must contain at least one joint configuration")
-
-        individual = [0] * self.num_agents
-        for q_from, q_to in zip(path, path[1:]):
-            for i in range(self.num_agents):
-                goal = self.goal_config[i]
-                if not (q_from[i] == goal and q_to[i] == goal):
-                    individual[i] += 1
-
-        if tuple(path[-1]) != self.goal_config:
-            raise ValueError("path does not end with every agent at its goal")
-        return sum(individual), individual
+        """Return permanent-arrival SOC for a complete joint path."""
+        return self._permanent_arrival_cost(path)[0]
 
     def _permanent_arrival_cost(
         self, path: Sequence[JointConfig]
     ) -> Tuple[int, List[int]]:
-        """Return final-arrival SOC as a diagnostic, not the search objective."""
         if not path:
             raise ValueError("path must contain at least one joint configuration")
         individual: List[int] = []
@@ -802,20 +829,11 @@ class EPEAStar:
     @staticmethod
     def _normalize_objective(value: str) -> str:
         key = value.strip().lower().replace("-", "_").replace(" ", "_")
-        if key in {
-            "sol",
-            "sum_of_loss",
-            "sum_of_losses",
-            "loss",
-            # Backward-compatible benchmark aliases.
-            "soc",
-            "sum_of_costs",
-            "sum_of_cost",
-        }:
-            return "sol"
+        if key in {"soc", "sum_of_costs", "sum_of_cost", "sum_of_loss", "sol", "loss"}:
+            return "soc"
         if key in {"makespan", "mksp"}:
             return "makespan"
-        raise ValueError("objective must be SOL/sum_of_loss")
+        raise ValueError("objective must be SOC/sum_of_costs")
 
 
 # Common spellings used in benchmark code.
