@@ -218,7 +218,7 @@ __marimo__/
 .streamlit/secrets.toml
 
 # Downloaded moving ai dataset
-data/movingai_dataset.json
+data/
 
 # results folder
 results/

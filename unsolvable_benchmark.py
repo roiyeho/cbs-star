@@ -11,7 +11,8 @@ from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
 from cbs_optimized import CBS
-from cbs_star_optimized import CBSStar
+#from cbs_star_optimized import CBSStar
+from cbs_star_optimized_lazy_loop_detection_nonterminal_fast import CBSStar
 from mapf_algos.lacam import LaCAM
 from mapf_algos.epea_star import EPEAStar
 from mapf_algos.odrm_star import ODrMStar

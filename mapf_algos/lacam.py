@@ -688,11 +688,15 @@ class LaCAM:
                 self._stats["termination_reason"] = "open_exhausted"
                 return None, self._stats
 
-            official_cost = self.path_cost(path)
-            permanent_cost = self.permanent_arrival_soc(path)
-            self._stats["final_cost"] = official_cost
-            self._stats["permanent_arrival_soc"] = permanent_cost
-            self._stats["costs_agree"] = official_cost == permanent_cost
+            sum_of_loss_cost = self.path_cost(path)
+            soc_cost = self.permanent_arrival_soc(path)
+
+            # Report permanent-arrival SOC for comparison with the other algorithms.
+            #self._stats["final_cost"] = soc_cost
+            self._stats["final_cost"] = sum_of_loss_cost
+            self._stats["sum_of_loss_cost"] = sum_of_loss_cost
+            self._stats["permanent_arrival_soc"] = soc_cost
+            self._stats["costs_agree"] = sum_of_loss_cost == soc_cost
 
             if flg_star:
                 # Natural OPEN exhaustion proves optimality for the cumulative
@@ -725,13 +729,15 @@ class LaCAM:
             # behavior instead of discarding an already found solution.
             if goal_node is not None:
                 path = self._backtrack(goal_node)
-                official_cost = self.path_cost(path)
-                permanent_cost = self.permanent_arrival_soc(path)
+                sum_of_loss_cost = self.path_cost(path)
+                soc_cost = self.permanent_arrival_soc(path)
+
                 self._stats["status"] = "solution"
                 self._stats["termination_reason"] = "timeout_with_incumbent"
-                self._stats["final_cost"] = official_cost
-                self._stats["permanent_arrival_soc"] = permanent_cost
-                self._stats["costs_agree"] = official_cost == permanent_cost
+                self._stats["final_cost"] = soc_cost
+                self._stats["sum_of_loss_cost"] = sum_of_loss_cost
+                self._stats["permanent_arrival_soc"] = soc_cost
+                self._stats["costs_agree"] = sum_of_loss_cost == soc_cost
                 return self._pack_solution(path), self._stats
 
             self._stats["status"] = "timeout"

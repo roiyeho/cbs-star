@@ -195,6 +195,26 @@ class CBSStar:
             for i in range(len(q))
         )
 
+    def _single_agent_transition_cost(
+        self,
+        agent: int,
+        source: Vertex,
+        target: Vertex,
+    ) -> int:
+        """Return the direct transition cost for a singleton meta-agent.
+
+        This is equivalent to ``delta()`` for ``frozenset({agent})`` but avoids
+        constructing one-element joint configurations and goal tuples.
+        """
+        if self.objective == "makespan":
+            return 1
+
+        if self.objective != "SOC":
+            raise ValueError(f"Unknown objective: {self.objective}")
+
+        goal = self.goals[agent]
+        return 0 if source == goal and target == goal else 1
+
     def path_cost(self, m: MetaAgent, path: JointPath) -> int:
         return sum(
             self.delta(m, path[i], path[i + 1])
@@ -491,6 +511,241 @@ class CBSStar:
     ) -> bool:
         return self._compile_constraints(m, C).latest_time >= t
 
+    @staticmethod
+    def _pack_singleton_vertex_path(path: Sequence[Vertex]) -> JointPath:
+        """Convert a single-agent vertex path to CBS*'s joint-path format."""
+        return [(vertex,) for vertex in path]
+
+    def _single_agent_shortest_path_no_time(
+        self,
+        agent: int,
+        start: Vertex,
+        goal: Vertex,
+        deadline: Optional[float] = None,
+    ) -> Tuple[Optional[JointPath], int, str]:
+        """Direct single-agent A* after all temporal constraints expire.
+
+        This mirrors optimized CBS's finite suffix search and avoids invoking
+        the general recursive joint-successor generator for singleton
+        meta-agents.
+        """
+        h_start = self.dist_to_goal[agent].get(start, 10**9)
+        if h_start >= 10**9:
+            return None, 0, "fail"
+
+        counter = itertools.count()
+        open_list = [(h_start, h_start, 0, next(counter), start)]
+        best_g: Dict[Vertex, int] = {start: 0}
+        parent: Dict[Vertex, Optional[Vertex]] = {start: None}
+        expansions = 0
+
+        while open_list:
+            if self.timed_out(deadline):
+                return None, expansions, "timeout"
+
+            _f, _h, g, _tie, vertex = heapq.heappop(open_list)
+
+            if g != best_g.get(vertex):
+                continue
+
+            expansions += 1
+
+            if vertex == goal:
+                vertex_path: List[Vertex] = []
+                current: Optional[Vertex] = vertex
+                while current is not None:
+                    vertex_path.append(current)
+                    current = parent[current]
+                vertex_path.reverse()
+                return (
+                    self._pack_singleton_vertex_path(vertex_path),
+                    expansions,
+                    "success",
+                )
+
+            # Waiting is unnecessary once all temporal constraints have
+            # expired: a simple shortest path to the goal is sufficient.
+            for target in self.graph.get(vertex, ()):
+                new_g = g + self._single_agent_transition_cost(
+                    agent,
+                    vertex,
+                    target,
+                )
+
+                if new_g >= best_g.get(target, 10**18):
+                    continue
+
+                h = self.dist_to_goal[agent].get(target, 10**9)
+                if h >= 10**9:
+                    continue
+
+                best_g[target] = new_g
+                parent[target] = vertex
+                heapq.heappush(
+                    open_list,
+                    (new_g + h, h, new_g, next(counter), target),
+                )
+
+        return None, expansions, "fail"
+
+    def _single_agent_low_level_search_uncached(
+        self,
+        m: MetaAgent,
+        C: FrozenSet[Constraint],
+        deadline: Optional[float] = None,
+    ) -> Tuple[Optional[JointPath], int, str]:
+        """Direct constrained A* for a singleton meta-agent.
+
+        The search is algorithmically identical to the optimized CBS
+        single-agent low-level search, but its returned path is wrapped in
+        one-element joint configurations to preserve the CBS* interface.
+        """
+        if len(m) != 1:
+            raise ValueError("Singleton low-level search requires one agent")
+
+        agent = next(iter(m))
+        start = self.starts[agent]
+        goal = self.goals[agent]
+        h_start = self.dist_to_goal[agent].get(start, 10**9)
+
+        if h_start >= 10**9:
+            return None, 0, "fail"
+
+        index = self._compile_constraints(m, C)
+
+        if start in index.vertex.get((0, 0), frozenset()):
+            return None, 0, "fail"
+
+        start_state = (start, 0)
+        counter = itertools.count()
+        open_list = [
+            (h_start, h_start, 0, next(counter), start, 0)
+        ]
+
+        best_g: Dict[Tuple[Vertex, int], int] = {start_state: 0}
+        parent: Dict[
+            Tuple[Vertex, int],
+            Optional[Tuple[Vertex, int]],
+        ] = {start_state: None}
+
+        best_path: Optional[JointPath] = None
+        best_cost = 10**18
+        expansions = 0
+
+        def reconstruct(state: Tuple[Vertex, int]) -> JointPath:
+            vertex_path: List[Vertex] = []
+            current: Optional[Tuple[Vertex, int]] = state
+            while current is not None:
+                vertex_path.append(current[0])
+                current = parent[current]
+            vertex_path.reverse()
+            return self._pack_singleton_vertex_path(vertex_path)
+
+        while open_list:
+            if self.timed_out(deadline):
+                return None, expansions, "timeout"
+
+            f, _h, g, _tie, vertex, t = heapq.heappop(open_list)
+            state = (vertex, t)
+
+            if g != best_g.get(state):
+                continue
+
+            if best_path is not None and best_cost <= f:
+                return best_path, expansions, "success"
+
+            expansions += 1
+
+            if (
+                vertex == goal
+                and self._safe_terminal_indexed((vertex,), t, index)
+            ):
+                return reconstruct(state), expansions, "success"
+
+            if index.latest_time < t:
+                suffix, suffix_expansions, suffix_status = (
+                    self._single_agent_shortest_path_no_time(
+                        agent,
+                        vertex,
+                        goal,
+                        deadline,
+                    )
+                )
+                expansions += suffix_expansions
+
+                if suffix_status == "timeout":
+                    return None, expansions, "timeout"
+
+                if suffix is not None:
+                    prefix = reconstruct(state)
+                    candidate = prefix + suffix[1:]
+                    candidate_cost = g + sum(
+                        self._single_agent_transition_cost(
+                            agent,
+                            suffix[i][0],
+                            suffix[i + 1][0],
+                        )
+                        for i in range(len(suffix) - 1)
+                    )
+
+                    if candidate_cost < best_cost:
+                        best_path = candidate
+                        best_cost = candidate_cost
+
+                # Avoid unbounded time-expanded states after the last relevant
+                # temporal constraint.
+                continue
+
+            choices = tuple(
+                dict.fromkeys((vertex, *self.graph.get(vertex, ())))
+            )
+
+            for target in choices:
+                if self.timed_out(deadline):
+                    return None, expansions, "timeout"
+
+                if target in index.vertex.get((0, t + 1), frozenset()):
+                    continue
+
+                if (vertex, target) in index.edge.get(
+                    (0, t),
+                    frozenset(),
+                ):
+                    continue
+
+                next_state = (target, t + 1)
+                new_g = g + self._single_agent_transition_cost(
+                    agent,
+                    vertex,
+                    target,
+                )
+
+                if new_g >= best_g.get(next_state, 10**18):
+                    continue
+
+                h = self.dist_to_goal[agent].get(target, 10**9)
+                if h >= 10**9:
+                    continue
+
+                best_g[next_state] = new_g
+                parent[next_state] = state
+                heapq.heappush(
+                    open_list,
+                    (
+                        new_g + h,
+                        h,
+                        new_g,
+                        next(counter),
+                        target,
+                        t + 1,
+                    ),
+                )
+
+        if best_path is not None:
+            return best_path, expansions, "success"
+
+        return None, expansions, "fail"
+
     def shortest_path_no_time(
         self,
         m: MetaAgent,
@@ -556,7 +811,19 @@ class CBSStar:
         C: FrozenSet[Constraint],
         deadline: Optional[float] = None,
     ) -> Tuple[Optional[JointPath], int, str]:
-        """Constrained time-expanded A* with a finite timeless suffix search."""
+        """Run the direct singleton search or the generic joint search.
+
+        Singleton meta-agents use the same direct low-level A* structure as
+        optimized CBS. Joint configurations and recursive successor generation
+        are used only after agents have actually been merged.
+        """
+        if len(m) == 1:
+            return self._single_agent_low_level_search_uncached(
+                m,
+                C,
+                deadline,
+            )
+
         q_start = self._q_start(m)
         q_goal = self._q_goal(m)
         h_start = self.heuristic(m, q_start)
@@ -968,6 +1235,10 @@ class CBSStar:
         low_level_time_sec = 0.0
         low_level_cache_hits = 0
         low_level_cache_misses = 0
+        singleton_low_level_calls = 0
+        singleton_low_level_expansions = 0
+        joint_low_level_calls = 0
+        joint_low_level_expansions = 0
 
         conflict_detection_calls = 0
         conflict_detection_time_sec = 0.0
@@ -999,6 +1270,10 @@ class CBSStar:
             nonlocal low_level_time_sec
             nonlocal low_level_cache_hits
             nonlocal low_level_cache_misses
+            nonlocal singleton_low_level_calls
+            nonlocal singleton_low_level_expansions
+            nonlocal joint_low_level_calls
+            nonlocal joint_low_level_expansions
             nonlocal root_low_level_calls
             nonlocal root_low_level_expansions
             nonlocal root_low_level_time_sec
@@ -1022,6 +1297,13 @@ class CBSStar:
                 low_level_cache_misses += 1
             low_level_expansions += expansions
             low_level_time_sec += elapsed
+
+            if len(m) == 1:
+                singleton_low_level_calls += 1
+                singleton_low_level_expansions += expansions
+            else:
+                joint_low_level_calls += 1
+                joint_low_level_expansions += expansions
 
             if phase == "root":
                 root_low_level_calls += 1
@@ -1060,6 +1342,12 @@ class CBSStar:
                 "low_level_cache_hits": low_level_cache_hits,
                 "low_level_cache_misses": low_level_cache_misses,
                 "low_level_cache_entries": len(self._low_level_cache),
+                "singleton_low_level_calls": singleton_low_level_calls,
+                "singleton_low_level_expansions": (
+                    singleton_low_level_expansions
+                ),
+                "joint_low_level_calls": joint_low_level_calls,
+                "joint_low_level_expansions": joint_low_level_expansions,
                 "conflict_detection_calls": conflict_detection_calls,
                 "conflict_detection_time_sec": conflict_detection_time_sec,
                 "loop_detection_calls": loop_detection_calls,
