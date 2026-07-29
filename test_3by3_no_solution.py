@@ -1,5 +1,5 @@
-from cbs_star import CBSStar
-from cbs import CBS
+from cbs_star_with_heuristics import CBSStar
+from cbs_with_heuristics import CBS
 from utils import grid_graph
 
 # 3x3 grid, but only the middle row is free:

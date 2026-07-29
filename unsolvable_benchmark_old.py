@@ -1,0 +1,1598 @@
+from __future__ import annotations
+
+"""Reproducible benchmark for six unsolvable MAPF instance classes.
+
+The environment generator uses one private pseudorandom stream initialized
+with seed 0. All randomized solver runs also receive the literal seed 0.
+"""
+
+import argparse
+import csv
+import json
+import random
+import time
+from collections import deque
+from datetime import datetime
+from pathlib import Path
+from typing import Dict, List, Optional, Sequence, Set, Tuple
+
+from cbs_optimized import CBS
+#from cbs_star_basic import CBSStar
+from cbs_star_optimized import CBSStar
+from mapf_algos.lacam import LaCAM
+from mapf_algos.epea_star import EPEAStar
+from mapf_algos.odrm_star import ODrMStar
+
+
+Vertex = Tuple[int, int]
+
+FIXED_SEED = 0
+OBJECTIVE = "sum_of_loss"
+
+UNSOLVABLE_CLASSES = [
+    #"corridor_swap",
+    #"corridor_order_reversal",
+    "cycle_non_rotation",
+    #"localized_cycle_unsat",
+    #"cycle_leaf_direct_swap",
+    #"star_leaf_permutation",
+]
+
+ALGORITHMS = [
+    #"CBS",
+    "CBS*",
+    #"LaCAM",
+    "LaCAM*",
+    "EPEA*",
+    "ODrM*",
+]
+
+def all_cells(width: int, height: int) -> Set[Vertex]:
+    return {(x, y) for x in range(width) for y in range(height)}
+
+def neighbors4(v: Vertex) -> List[Vertex]:
+    x, y = v
+    return [
+        (x + 1, y),
+        (x - 1, y),
+        (x, y + 1),
+        (x, y - 1),
+    ]
+
+def in_bounds(v: Vertex, width: int, height: int) -> bool:
+    x, y = v
+    return 0 <= x < width and 0 <= y < height
+
+def grid_graph(
+    width: int,
+    height: int,
+    obstacles: Set[Vertex],
+) -> Dict[Vertex, List[Vertex]]:
+    graph: Dict[Vertex, List[Vertex]] = {}
+
+    for x in range(width):
+        for y in range(height):
+            v = (x, y)
+
+            if v in obstacles:
+                continue
+
+            graph[v] = []
+
+            for u in neighbors4(v):
+                if in_bounds(u, width, height) and u not in obstacles:
+                    graph[v].append(u)
+
+    return graph
+
+def reachable(
+    graph: Dict[Vertex, List[Vertex]],
+    start: Vertex,
+    goal: Vertex,
+) -> bool:
+    if start == goal:
+        return True
+
+    if start not in graph or goal not in graph:
+        return False
+
+    q = deque([start])
+    seen = {start}
+
+    while q:
+        v = q.popleft()
+
+        for u in graph[v]:
+            if u in seen:
+                continue
+
+            if u == goal:
+                return True
+
+            seen.add(u)
+            q.append(u)
+
+    return False
+
+def validate_instance(instance: dict) -> None:
+    width = instance["width"]
+    height = instance["height"]
+    obstacles = {tuple(v) for v in instance["obstacles"]}
+
+    starts = {
+        int(a): tuple(v)
+        for a, v in instance["starts"].items()
+    }
+
+    goals = {
+        int(a): tuple(v)
+        for a, v in instance["goals"].items()
+    }
+
+    if len(starts) != instance["num_agents"]:
+        raise ValueError(f"{instance['id']}: number of starts does not match num_agents")
+
+    if len(goals) != instance["num_agents"]:
+        raise ValueError(f"{instance['id']}: number of goals does not match num_agents")
+
+    if len(set(starts.values())) != len(starts):
+        raise ValueError(f"{instance['id']}: duplicate start locations")
+
+    if len(set(goals.values())) != len(goals):
+        raise ValueError(f"{instance['id']}: duplicate goal locations")
+
+    free = all_cells(width, height) - obstacles
+
+    for a in starts:
+        if starts[a] not in free:
+            raise ValueError(f"{instance['id']}: start of agent {a} is not free")
+
+        if goals[a] not in free:
+            raise ValueError(f"{instance['id']}: goal of agent {a} is not free")
+
+    graph = grid_graph(width, height, obstacles)
+
+    for a in starts:
+        if not reachable(graph, starts[a], goals[a]):
+            raise ValueError(
+                f"{instance['id']}: agent {a} cannot individually reach its goal"
+            )
+
+def make_instance_dict(
+    instance_id: str,
+    cls_name: str,
+    width: int,
+    height: int,
+    free: Set[Vertex],
+    starts: Dict[int, Vertex],
+    goals: Dict[int, Vertex],
+    rep: int,
+    seed: int,
+    core_agents: Optional[List[int]] = None,
+) -> dict:
+    obstacles = all_cells(width, height) - free
+
+    instance = {
+        "id": instance_id,
+        "label": "unsolvable",
+        "unsolvable_class": cls_name,
+        "width": width,
+        "height": height,
+        "num_agents": len(starts),
+        "core_agents": core_agents if core_agents is not None else sorted(starts),
+        "rep": rep,
+        "seed": seed,
+        "obstacles": sorted(list(obstacles)),
+        "starts": {str(a): list(starts[a]) for a in sorted(starts)},
+        "goals": {str(a): list(goals[a]) for a in sorted(goals)},
+    }
+
+    validate_instance(instance)
+    return instance
+
+def transform_vertex(
+    v: Vertex,
+    width: int,
+    height: int,
+    transform_id: int,
+) -> Vertex:
+    x, y = v
+
+    if width != height:
+        return v
+
+    n = width
+
+    if transform_id == 0:
+        return x, y
+    if transform_id == 1:
+        return n - 1 - x, y
+    if transform_id == 2:
+        return x, n - 1 - y
+    if transform_id == 3:
+        return n - 1 - x, n - 1 - y
+    if transform_id == 4:
+        return y, x
+    if transform_id == 5:
+        return n - 1 - y, x
+    if transform_id == 6:
+        return y, n - 1 - x
+    if transform_id == 7:
+        return n - 1 - y, n - 1 - x
+
+    raise ValueError(transform_id)
+
+def apply_random_transform(
+    width: int,
+    height: int,
+    free: Set[Vertex],
+    starts: Dict[int, Vertex],
+    goals: Dict[int, Vertex],
+    rng: random.Random,
+) -> Tuple[Set[Vertex], Dict[int, Vertex], Dict[int, Vertex]]:
+    if width != height:
+        return free, starts, goals
+
+    tid = rng.randrange(8)
+
+    free_t = {
+        transform_vertex(v, width, height, tid)
+        for v in free
+    }
+
+    starts_t = {
+        a: transform_vertex(v, width, height, tid)
+        for a, v in starts.items()
+    }
+
+    goals_t = {
+        a: transform_vertex(v, width, height, tid)
+        for a, v in goals.items()
+    }
+
+    return free_t, starts_t, goals_t
+
+def add_isolated_bystanders(
+    width: int,
+    height: int,
+    free: Set[Vertex],
+    starts: Dict[int, Vertex],
+    goals: Dict[int, Vertex],
+    next_agent: int,
+    count: int,
+    rng: random.Random,
+) -> Tuple[Set[Vertex], Dict[int, Vertex], Dict[int, Vertex], List[int]]:
+    """
+    Add stationary bystander agents in isolated singleton components.
+
+    Each bystander has start == goal. To keep bystanders isolated, each chosen
+    cell must not be adjacent to any existing free cell, and bystanders must not
+    be adjacent to each other.
+
+    We use a checkerboard parity class to guarantee that no two selected
+    bystander cells are 4-neighbor adjacent.
+    """
+    if count == 0:
+        return free, starts, goals, []
+
+    # Cells that cannot be used: existing free cells and their 4-neighbors.
+    forbidden = set(free)
+
+    for v in list(free):
+        for u in neighbors4(v):
+            if in_bounds(u, width, height):
+                forbidden.add(u)
+
+    available = sorted(all_cells(width, height) - forbidden)
+
+    # Same-parity cells are never 4-neighbor adjacent.
+    parity_0 = [v for v in available if (v[0] + v[1]) % 2 == 0]
+    parity_1 = [v for v in available if (v[0] + v[1]) % 2 == 1]
+
+    # Use the larger parity class.
+    candidates = parity_0 if len(parity_0) >= len(parity_1) else parity_1
+    rng.shuffle(candidates)
+
+    if len(candidates) < count:
+        raise ValueError(
+            f"Could not place {count} isolated bystanders on a "
+            f"{width}x{height} grid. Maximum available with the current "
+            f"core structure is {len(candidates)}. Consider reducing k, "
+            f"using a larger grid, or allowing non-isolated bystanders."
+        )
+
+    bystanders: List[int] = []
+
+    for cell in candidates[:count]:
+        a = next_agent
+        next_agent += 1
+
+        free.add(cell)
+        starts[a] = cell
+        goals[a] = cell
+        bystanders.append(a)
+
+    return free, starts, goals, bystanders
+
+def snake_corridor(width: int, height: int) -> List[Vertex]:
+    """
+    Construct a long one-cell-wide corridor inside the grid.
+
+    It uses every other row to avoid side-adjacencies between different
+    horizontal corridor segments.
+    """
+    rows = list(range(1, height, 2))
+
+    if not rows:
+        raise ValueError("Grid height too small for snake corridor")
+
+    path: List[Vertex] = []
+    direction = 1
+
+    for idx, y in enumerate(rows):
+        if direction == 1:
+            xs = list(range(width))
+        else:
+            xs = list(range(width - 1, -1, -1))
+
+        for x in xs:
+            path.append((x, y))
+
+        if idx + 1 < len(rows):
+            next_y = rows[idx + 1]
+            connector_x = xs[-1]
+
+            for yy in range(y + 1, next_y):
+                path.append((connector_x, yy))
+
+        direction *= -1
+
+    return path
+
+def make_corridor_swap(
+    width: int,
+    height: int,
+    k: int,
+    rng: random.Random,
+    instance_id: str,
+    rep: int,
+    seed: int,
+) -> dict:
+    """
+    Two core agents swap across a fixed one-cell-wide corridor.
+
+    Here, k is the total number of agents: agents 1 and 2 form the
+    unsolvable swap core, and agents 3,...,k are stationary isolated
+    distractors with start == goal.
+    """
+    if k < 2:
+        raise ValueError("corridor_swap requires k >= 2")
+
+    corridor_len = 5
+    y = height // 2
+    x0 = rng.randint(0, width - corridor_len)
+
+    corridor = [(x0 + i, y) for i in range(corridor_len)]
+    free = set(corridor)
+
+    starts = {
+        1: corridor[0],
+        2: corridor[-1],
+    }
+
+    goals = {
+        1: corridor[-1],
+        2: corridor[0],
+    }
+
+    core_agents = [1, 2]
+
+    if k > 2:
+        free, starts, goals, _ = add_isolated_bystanders(
+            width=width,
+            height=height,
+            free=free,
+            starts=starts,
+            goals=goals,
+            next_agent=3,
+            count=k - 2,
+            rng=rng,
+        )
+
+    free, starts, goals = apply_random_transform(
+        width,
+        height,
+        free,
+        starts,
+        goals,
+        rng,
+    )
+
+    return make_instance_dict(
+        instance_id=instance_id,
+        cls_name="corridor_swap",
+        width=width,
+        height=height,
+        free=free,
+        starts=starts,
+        goals=goals,
+        rep=rep,
+        seed=seed,
+        core_agents=core_agents,
+    )
+
+def make_corridor_order_reversal(
+    width: int,
+    height: int,
+    k: int,
+    rng: random.Random,
+    instance_id: str,
+    rep: int,
+    seed: int,
+) -> dict:
+    """
+    k agents lie on a one-cell-wide path, and their goal order is reversed.
+    """
+    path = snake_corridor(width, height)
+    corridor_len = k + 5
+
+    if corridor_len > len(path):
+        raise ValueError(
+            f"corridor_order_reversal with k={k} requires corridor length "
+            f"{corridor_len}, but only {len(path)} cells are available"
+        )
+
+    start_idx = rng.randint(0, len(path) - corridor_len)
+    corridor = path[start_idx:start_idx + corridor_len]
+
+    free = set(corridor)
+
+    start_cells = corridor[:k]
+    goal_cells = list(reversed(start_cells))
+
+    starts = {
+        a + 1: start_cells[a]
+        for a in range(k)
+    }
+
+    goals = {
+        a + 1: goal_cells[a]
+        for a in range(k)
+    }
+
+    core_agents = list(range(1, k + 1))
+
+    free, starts, goals = apply_random_transform(
+        width,
+        height,
+        free,
+        starts,
+        goals,
+        rng,
+    )
+
+    return make_instance_dict(
+        instance_id=instance_id,
+        cls_name="corridor_order_reversal",
+        width=width,
+        height=height,
+        free=free,
+        starts=starts,
+        goals=goals,
+        rep=rep,
+        seed=seed,
+        core_agents=core_agents,
+    )
+
+def make_star_leaf_permutation(
+    width: int,
+    height: int,
+    k: int,
+    rng: random.Random,
+    instance_id: str,
+    rep: int,
+    seed: int,
+) -> dict:
+    """
+    Four core agents occupy the leaves of a star-shaped tree with an empty center.
+    Remaining agents are stationary isolated bystanders.
+    """
+    if k < 4:
+        raise ValueError("star_leaf_permutation requires k >= 4")
+
+    possible_centers = [
+        (x, y)
+        for x in range(1, width - 1)
+        for y in range(1, height - 1)
+    ]
+
+    center = rng.choice(possible_centers)
+    cx, cy = center
+
+    top = (cx, cy - 1)
+    right = (cx + 1, cy)
+    bottom = (cx, cy + 1)
+    left = (cx - 1, cy)
+
+    free = {center, top, right, bottom, left}
+
+    starts = {
+        1: top,
+        2: right,
+        3: bottom,
+        4: left,
+    }
+
+    goals = {
+        1: right,
+        2: bottom,
+        3: left,
+        4: top,
+    }
+
+    core_agents = [1, 2, 3, 4]
+
+    if k > 4:
+        free, starts, goals, _ = add_isolated_bystanders(
+            width=width,
+            height=height,
+            free=free,
+            starts=starts,
+            goals=goals,
+            next_agent=5,
+            count=k - 4,
+            rng=rng,
+        )
+
+    free, starts, goals = apply_random_transform(
+        width,
+        height,
+        free,
+        starts,
+        goals,
+        rng,
+    )
+
+    return make_instance_dict(
+        instance_id=instance_id,
+        cls_name="star_leaf_permutation",
+        width=width,
+        height=height,
+        free=free,
+        starts=starts,
+        goals=goals,
+        rep=rep,
+        seed=seed,
+        core_agents=core_agents,
+    )
+
+def make_localized_cycle_unsat(
+    width: int,
+    height: int,
+    k: int,
+    rng: random.Random,
+    instance_id: str,
+    rep: int,
+    seed: int,
+) -> dict:
+    """
+    Four agents form a small unsolvable core on a fully occupied 2x2 cycle.
+    Every additional agent is a mobile distractor placed on a disconnected
+    one-cell-wide lane.
+
+    Core:
+        The four cycle vertices are fully occupied. Agents 1 and 2 must swap,
+        while agents 3 and 4 retain their vertices. On a fully occupied cycle,
+        legal moves can only preserve the cyclic order of the agents, so this
+        adjacent transposition is impossible.
+
+    Distractors:
+        Agents 5..k are distributed across disconnected horizontal lanes. All
+        agents on a lane move in the same direction by the same distance, so
+        their independent shortest paths are collision-free. The lanes create
+        many irrelevant global configurations for LaCAM while CBS-Star can
+        potentially isolate the four-agent unsatisfiable core.
+
+    On a 10x10 grid, rows 3, 5, 7, and 9 provide four disconnected
+    distractor lanes. Distractors are distributed as evenly as possible, and
+    each lane uses the largest common displacement that fits its agents. Thus,
+    every distractor remains mobile while the construction supports the default
+    benchmark range up to k=25.
+    """
+    core_size = 4
+
+    if k < core_size:
+        raise ValueError(
+            f"localized_cycle_unsat requires k >= {core_size}"
+        )
+
+    if width < 2:
+        raise ValueError(
+            "localized_cycle_unsat requires width >= 2 so distractors can move"
+        )
+
+    if height < 4:
+        raise ValueError(
+            "localized_cycle_unsat requires height >= 4"
+        )
+
+    # A fully occupied 2x2 cycle in the upper-left corner.
+    cycle = [
+        (0, 0),
+        (1, 0),
+        (1, 1),
+        (0, 1),
+    ]
+
+    free: Set[Vertex] = set(cycle)
+
+    starts: Dict[int, Vertex] = {
+        1: cycle[0],
+        2: cycle[1],
+        3: cycle[2],
+        4: cycle[3],
+    }
+
+    # Swap adjacent agents 1 and 2. Agents 3 and 4 stay in place.
+    # This is not a cyclic rotation and is therefore unreachable.
+    goals: Dict[int, Vertex] = {
+        1: cycle[1],
+        2: cycle[0],
+        3: cycle[2],
+        4: cycle[3],
+    }
+
+    core_agents = [1, 2, 3, 4]
+    num_distractors = k - core_size
+
+    # Row 2 is left blocked, separating the core from the first lane.
+    # Every other row is also blocked, separating adjacent lanes.
+    lane_rows = list(range(3, height, 2))
+
+    if num_distractors > 0 and not lane_rows:
+        raise ValueError(
+            "localized_cycle_unsat has no room for distractor lanes; "
+            "increase height"
+        )
+
+    # If a lane contains m agents and all are shifted by d cells, then
+    # m + d <= width. Requiring each distractor to move at least one step gives
+    # a capacity of width - 1 agents per lane.
+    capacity_per_lane = width - 1
+    total_capacity = len(lane_rows) * capacity_per_lane
+
+    if num_distractors > total_capacity:
+        raise ValueError(
+            f"localized_cycle_unsat with k={k} needs room for "
+            f"{num_distractors} distractors, but a {width}x{height} map "
+            f"supports only {total_capacity} mobile distractors. "
+            "Increase width or height."
+        )
+
+    # Distribute distractors as evenly as possible across the lanes. This
+    # maximizes each lane's common travel distance.
+    lane_counts = [0] * len(lane_rows)
+    for idx in range(num_distractors):
+        lane_counts[idx % len(lane_rows)] += 1
+
+    next_agent = core_size + 1
+
+    for lane_idx, (y, count) in enumerate(zip(lane_rows, lane_counts)):
+        if count == 0:
+            continue
+
+        # Make the entire row a one-cell-wide disconnected path component.
+        free.update((x, y) for x in range(width))
+
+        # Use the largest common displacement that fits all agents in the lane.
+        # Because count <= width - 1, every distractor moves at least one step.
+        travel = width - count
+        if travel < 1:
+            raise AssertionError("Distractor lane travel invariant violated")
+
+        # Alternate direction between lanes. Agents on the same lane all move
+        # together, preserving their order and avoiding collisions.
+        move_right = lane_idx % 2 == 0
+
+        if move_right:
+            start_xs = list(range(count))
+            goal_xs = [x + travel for x in start_xs]
+        else:
+            start_xs = list(range(width - count, width))
+            goal_xs = [x - travel for x in start_xs]
+
+        for sx, gx in zip(start_xs, goal_xs):
+            starts[next_agent] = (sx, y)
+            goals[next_agent] = (gx, y)
+            next_agent += 1
+
+    if next_agent != k + 1:
+        raise AssertionError(
+            f"Expected to create {k} agents, created {next_agent - 1}"
+        )
+
+    # Randomly rotate or reflect square instances to vary repetitions while
+    # preserving all graph-theoretic properties of the construction.
+    free, starts, goals = apply_random_transform(
+        width,
+        height,
+        free,
+        starts,
+        goals,
+        rng,
+    )
+
+    return make_instance_dict(
+        instance_id=instance_id,
+        cls_name="localized_cycle_unsat",
+        width=width,
+        height=height,
+        free=free,
+        starts=starts,
+        goals=goals,
+        rep=rep,
+        seed=seed,
+        core_agents=core_agents,
+    )
+
+def rectangle_perimeter_cycle(
+    w: int,
+    h: int,
+    x0: int,
+    y0: int,
+) -> List[Vertex]:
+    """
+    Return cells along the perimeter of a w-by-h rectangle in cyclic order.
+    """
+    if w < 2 or h < 2:
+        raise ValueError("Rectangle cycle requires w,h >= 2")
+
+    cells: List[Vertex] = []
+
+    for x in range(x0, x0 + w):
+        cells.append((x, y0))
+
+    for y in range(y0 + 1, y0 + h):
+        cells.append((x0 + w - 1, y))
+
+    for x in range(x0 + w - 2, x0 - 1, -1):
+        cells.append((x, y0 + h - 1))
+
+    for y in range(y0 + h - 2, y0, -1):
+        cells.append((x0, y))
+
+    return cells
+
+def cycle_38_or_40(
+    width: int,
+    height: int,
+    length: int,
+) -> List[Vertex]:
+    """
+    Construct an induced cycle of length 38 or 40 inside a 10x10 grid.
+    """
+    if width < 10 or height < 10:
+        raise ValueError("cycle_38_or_40 requires at least a 10x10 grid")
+
+    if length not in (38, 40):
+        raise ValueError("Only length 38 or 40 is supported by this helper")
+
+    cells: List[Vertex] = []
+
+    # Top edge with one inward detour. This increases the outer perimeter by 2.
+    cells.extend([
+        (0, 0),
+        (1, 0),
+        (2, 0),
+        (2, 1),
+        (3, 1),
+        (4, 1),
+        (4, 0),
+        (5, 0),
+        (6, 0),
+        (7, 0),
+        (8, 0),
+        (9, 0),
+    ])
+
+    # Right side.
+    for y in range(1, 10):
+        cells.append((9, y))
+
+    if length == 40:
+        # Bottom edge with a second inward detour. This adds another +2.
+        cells.extend([
+            (8, 9),
+            (7, 9),
+            (7, 8),
+            (6, 8),
+            (5, 8),
+            (5, 9),
+            (4, 9),
+            (3, 9),
+            (2, 9),
+            (1, 9),
+            (0, 9),
+        ])
+    else:
+        # Plain bottom edge.
+        for x in range(8, -1, -1):
+            cells.append((x, 9))
+
+    # Left side.
+    for y in range(8, 0, -1):
+        cells.append((0, y))
+
+    if len(cells) != length:
+        raise AssertionError(f"Expected cycle length {length}, got {len(cells)}")
+
+    if not is_induced_cycle(cells, width, height):
+        raise AssertionError(f"Constructed length-{length} cycle is not induced")
+
+    return cells
+
+def make_cycle_cells(
+    width: int,
+    height: int,
+    length: int,
+    rng: random.Random,
+) -> List[Vertex]:
+    """
+    Construct an induced simple cycle of the requested even length.
+    """
+    if length % 2 != 0:
+        raise ValueError("Cycle length must be even")
+
+    if length < 4 or length > 40:
+        raise ValueError("This generator supports even cycle lengths in [4, 40]")
+
+    if length in (38, 40):
+        return cycle_38_or_40(width, height, length)
+
+    candidates = []
+
+    for w in range(2, width + 1):
+        for h in range(2, height + 1):
+            if 2 * (w + h) - 4 != length:
+                continue
+
+            # A 2x2 rectangle is a valid 4-cycle.
+            # But 2xh or wx2 with length > 4 is a ladder, not a simple cycle.
+            if length > 4 and (w < 3 or h < 3):
+                continue
+
+            candidates.append((w, h))
+
+    if not candidates:
+        raise ValueError(
+            f"Could not build an induced cycle of length {length} on {width}x{height}"
+        )
+
+    rng.shuffle(candidates)
+
+    for w, h in candidates:
+        positions = [
+            (x0, y0)
+            for x0 in range(width - w + 1)
+            for y0 in range(height - h + 1)
+        ]
+        rng.shuffle(positions)
+
+        for x0, y0 in positions:
+            cells = rectangle_perimeter_cycle(w, h, x0, y0)
+
+            if is_induced_cycle(cells, width, height):
+                return cells
+
+    raise ValueError(
+        f"Could not build an induced cycle of length {length} on {width}x{height}"
+    )
+
+def is_induced_cycle(
+    cells: List[Vertex],
+    width: int,
+    height: int,
+) -> bool:
+    """
+    Return True iff the given cells induce a single simple cycle
+    in the 4-neighbor grid graph.
+    """
+    if len(cells) != len(set(cells)):
+        return False
+
+    S = set(cells)
+
+    if len(S) < 4:
+        return False
+
+    # Every vertex in an induced cycle must have degree exactly 2.
+    for v in S:
+        deg = sum(
+            1
+            for u in neighbors4(v)
+            if in_bounds(u, width, height) and u in S
+        )
+        if deg != 2:
+            return False
+
+    # Check connectedness.
+    start = next(iter(S))
+    q = deque([start])
+    seen = {start}
+
+    while q:
+        v = q.popleft()
+        for u in neighbors4(v):
+            if u in S and u not in seen:
+                seen.add(u)
+                q.append(u)
+
+    return seen == S
+
+def make_cycle_non_rotation(
+    width: int,
+    height: int,
+    k: int,
+    rng: random.Random,
+    instance_id: str,
+    rep: int,
+    seed: int,
+) -> dict:
+    """
+    A fully occupied cycle whose goal assignment is not a cyclic rotation.
+
+    If k is odd, use k-1 agents in the cycle and one isolated bystander.
+    """
+    if k < 5:
+        raise ValueError("cycle_non_rotation requires k >= 5")
+
+    cycle_len = k if k % 2 == 0 else k - 1
+
+    if cycle_len < 4:
+        cycle_len = 4
+
+    cycle = make_cycle_cells(width, height, cycle_len, rng)
+
+    free = set(cycle)
+
+    starts = {
+        a + 1: cycle[a]
+        for a in range(cycle_len)
+    }
+
+    goals = {
+        a + 1: cycle[a]
+        for a in range(cycle_len)
+    }
+
+    # Non-rotation permutation: swap adjacent agents 1 and 2.
+    goals[1] = cycle[1]
+    goals[2] = cycle[0]
+
+    core_agents = list(range(1, cycle_len + 1))
+
+    if k > cycle_len:
+        free, starts, goals, _ = add_isolated_bystanders(
+            width=width,
+            height=height,
+            free=free,
+            starts=starts,
+            goals=goals,
+            next_agent=cycle_len + 1,
+            count=k - cycle_len,
+            rng=rng,
+        )
+
+    free, starts, goals = apply_random_transform(
+        width,
+        height,
+        free,
+        starts,
+        goals,
+        rng,
+    )
+
+    return make_instance_dict(
+        instance_id=instance_id,
+        cls_name="cycle_non_rotation",
+        width=width,
+        height=height,
+        free=free,
+        starts=starts,
+        goals=goals,
+        rep=rep,
+        seed=seed,
+        core_agents=core_agents,
+    )
+
+def _long_disconnected_snake_path(
+    width: int,
+    lane_rows: List[int],
+) -> List[Vertex]:
+    """Construct an induced snake path using rows separated by blocked rows."""
+    path: List[Vertex] = []
+
+    for lane_index, y in enumerate(lane_rows):
+        if lane_index % 2 == 0:
+            x_values = range(width)
+            ending_x = width - 1
+        else:
+            x_values = range(width - 1, -1, -1)
+            ending_x = 0
+
+        path.extend((x, y) for x in x_values)
+
+        if lane_index < len(lane_rows) - 1:
+            path.append((ending_x, y + 1))
+
+    return path
+
+def make_cycle_leaf_direct_swap(
+    width: int,
+    height: int,
+    k: int,
+    rng: random.Random,
+    instance_id: str,
+    rep: int,
+    seed: int,
+) -> dict:
+    """Five-agent cycle-and-leaf direct swap plus mobile distractors.
+
+    This is a deliberately simpler counterpart to
+    ``cycle_leaf_cross_exchange``. The agent at the cycle-side bridge endpoint
+    swaps goals directly with the leaf agent. The fully occupied bridge cannot
+    be traversed by any legal simultaneous cycle rotation, so the instance is
+    unsolvable. For k >= 15, the two algorithms are typically of the same
+    order of magnitude on this class.
+    """
+    if k < 5 or k > 40:
+        raise ValueError("cycle_leaf_direct_swap requires 5 <= k <= 40")
+
+    if width < 10 or height < 10:
+        raise ValueError("cycle_leaf_direct_swap requires at least 10x10")
+
+    cycle = [
+        (0, 0),
+        (1, 0),
+        (1, 1),
+        (0, 1),
+    ]
+    leaf = (2, 1)
+    core = cycle + [leaf]
+
+    free: Set[Vertex] = set(core)
+    starts: Dict[int, Vertex] = {
+        agent + 1: cell
+        for agent, cell in enumerate(core)
+    }
+    goals: Dict[int, Vertex] = dict(starts)
+
+    # Direct exchange across the bridge: agent 3 is at the cycle-side
+    # endpoint and agent 5 is at the leaf.
+    goals[3], goals[5] = goals[5], goals[3]
+    core_agents = [1, 2, 3, 4, 5]
+
+    num_distractors = k - 5
+
+    if num_distractors > 0:
+        distractor_path = _long_disconnected_snake_path(
+            width,
+            [3, 5, 7, 9],
+        )
+
+        if num_distractors >= len(distractor_path):
+            raise ValueError("Too many distractors for the snake path")
+
+        free.update(distractor_path)
+        displacement = len(distractor_path) - num_distractors
+
+        for local_index in range(num_distractors):
+            agent = 6 + local_index
+            starts[agent] = distractor_path[local_index]
+            goals[agent] = distractor_path[local_index + displacement]
+
+    free, starts, goals = apply_random_transform(
+        width,
+        height,
+        free,
+        starts,
+        goals,
+        rng,
+    )
+
+    return make_instance_dict(
+        instance_id=instance_id,
+        cls_name="cycle_leaf_direct_swap",
+        width=width,
+        height=height,
+        free=free,
+        starts=starts,
+        goals=goals,
+        rep=rep,
+        seed=seed,
+        core_agents=core_agents,
+    )
+
+
+# ============================================================
+# Generator dispatch
+# ============================================================
+
+def generate_unsolvable_instance(
+    cls_name: str,
+    width: int,
+    height: int,
+    k: int,
+    rng: random.Random,
+    instance_id: str,
+    rep: int,
+) -> dict:
+    generators = {
+        "corridor_swap": make_corridor_swap,
+        "corridor_order_reversal": make_corridor_order_reversal,
+        "cycle_non_rotation": make_cycle_non_rotation,
+        "localized_cycle_unsat": make_localized_cycle_unsat,
+        "cycle_leaf_direct_swap": make_cycle_leaf_direct_swap,
+        "star_leaf_permutation": make_star_leaf_permutation,
+    }
+
+    try:
+        generator = generators[cls_name]
+    except KeyError as exc:
+        raise ValueError(f"Unknown unsolvable class: {cls_name}") from exc
+
+    return generator(
+        width=width,
+        height=height,
+        k=k,
+        rng=rng,
+        instance_id=instance_id,
+        rep=rep,
+        seed=FIXED_SEED,
+    )
+
+
+# ============================================================
+# Solver dispatch and benchmarking
+# ============================================================
+
+def compute_total_expansions(
+    algorithm_name: str,
+    info: Dict[str, object],
+) -> Optional[int]:
+    if algorithm_name in {"CBS", "CBS*"}:
+        first = info.get("ct_expansions")
+        second = info.get("low_level_expansions")
+    elif algorithm_name in {"LaCAM", "LaCAM*"}:
+        first = info.get("high_level_iterations")
+        second = info.get("low_level_expansions")
+    elif algorithm_name == "EPEA*":
+        first = info.get("partial_expansions")
+        second = info.get("operator_nodes_expanded")
+    elif algorithm_name == "ODrM*":
+        first = info.get("standard_expansions")
+        second = info.get("intermediate_expansions")
+    else:
+        raise ValueError(f"Unknown algorithm: {algorithm_name}")
+
+    if first is None and second is None:
+        return None
+    return int(first or 0) + int(second or 0)
+
+
+def build_solver(
+    algorithm_name: str,
+    graph: Dict[Vertex, List[Vertex]],
+    starts: Dict[int, Vertex],
+    goals: Dict[int, Vertex],
+    time_limit_sec: float,
+):
+    """Construct one solver with the fixed benchmark configuration."""
+    # Reset the global RNG too, in case an implementation uses it internally.
+    # LaCAM additionally receives its own explicit private seed below.
+    random.seed(FIXED_SEED)
+
+    common = {
+        "graph": graph,
+        "starts": starts,
+        "goals": goals,
+        "objective": OBJECTIVE,
+        "max_runtime_sec": time_limit_sec,
+    }
+
+    if algorithm_name == "CBS":
+        return CBS(**common)
+    if algorithm_name == "CBS*":
+        return CBSStar(**common)
+    if algorithm_name in {"LaCAM", "LaCAM*"}:
+        return LaCAM(
+            **common,
+            algorithm="lacam" if algorithm_name == "LaCAM" else "lacam_star",
+            seed=FIXED_SEED,
+        )
+    if algorithm_name == "EPEA*":
+        return EPEAStar(**common)
+    if algorithm_name == "ODrM*":
+        return ODrMStar(**common)
+
+    raise ValueError(f"Unknown algorithm: {algorithm_name}")
+
+
+def run_algorithm(
+    instance: dict,
+    algorithm_name: str,
+    time_limit_sec: float,
+) -> dict:
+    obstacles = {tuple(v) for v in instance["obstacles"]}
+    starts = {int(a): tuple(v) for a, v in instance["starts"].items()}
+    goals = {int(a): tuple(v) for a, v in instance["goals"].items()}
+    graph = grid_graph(instance["width"], instance["height"], obstacles)
+
+    started = time.perf_counter()
+    try:
+        solver = build_solver(
+            algorithm_name=algorithm_name,
+            graph=graph,
+            starts=starts,
+            goals=goals,
+            time_limit_sec=time_limit_sec,
+        )
+        solution, info = solver.solve()
+        runtime = time.perf_counter() - started
+
+        row = {
+            "instance_id": instance["id"],
+            "unsolvable_class": instance["unsolvable_class"],
+            "k": instance["num_agents"],
+            "rep": instance["rep"],
+            "environment_seed": FIXED_SEED,
+            "solver_seed": FIXED_SEED,
+            "objective": OBJECTIVE,
+            "algorithm": algorithm_name,
+            "status": info.get("status"),
+            "solved": solution is not None,
+            "runtime_sec": runtime,
+            "ct_expansions": info.get("ct_expansions"),
+            "high_level_iterations": info.get("high_level_iterations"),
+            "generated": info.get("generated"),
+            "merges": info.get("merges", 0),
+            "low_level_calls": info.get("low_level_calls"),
+            "generator_calls": info.get("generator_calls"),
+            "low_level_expansions": info.get("low_level_expansions"),
+            "low_level_time_sec": info.get("low_level_time_sec"),
+            "root_low_level_expansions": info.get("root_low_level_expansions"),
+            "conflict_low_level_expansions": info.get("conflict_low_level_expansions"),
+            "merge_low_level_expansions": info.get("merge_low_level_expansions"),
+            "max_meta_agent_size": info.get("max_meta_agent_size"),
+            "merge_replan_failures": info.get("merge_replan_failures"),
+            "rewrites": info.get("rewrites"),
+            "partial_expansions": info.get("partial_expansions"),
+            "full_expansions": info.get("full_expansions"),
+            "operator_selection_calls": info.get("operator_selection_calls"),
+            "operator_nodes_expanded": info.get("operator_nodes_expanded"),
+            "complete_joint_assignments": info.get("complete_joint_assignments"),
+            "collision_prunes": info.get("collision_prunes"),
+            "successors_generated": info.get("successors_generated"),
+            "duplicate_successors": info.get("duplicate_successors"),
+            "explored": info.get("explored"),
+            "reopened": info.get("reopened"),
+            "max_open_size": info.get("max_open_size"),
+            "standard_expansions": info.get("standard_expansions"),
+            "intermediate_expansions": info.get("intermediate_expansions"),
+            "top_level_standard_expansions": info.get("top_level_standard_expansions"),
+            "top_level_intermediate_expansions": info.get("top_level_intermediate_expansions"),
+            "unique_standard_states_expanded": info.get("unique_standard_states_expanded"),
+            "generated_standard_states": info.get("generated_standard_states"),
+            "generated_intermediate_nodes": info.get("generated_intermediate_nodes"),
+            "recursive_calls": info.get("recursive_calls"),
+            "policy_searches": info.get("policy_searches"),
+            "policy_cache_hits": info.get("policy_cache_hits"),
+            "policy_cache_misses": info.get("policy_cache_misses"),
+            "max_recursion_depth": info.get("max_recursion_depth"),
+            "decoupled_standard_expansions": info.get("decoupled_standard_expansions"),
+            "subdimensional_standard_expansions": info.get("subdimensional_standard_expansions"),
+            "full_joint_standard_expansions": info.get("full_joint_standard_expansions"),
+            "backprop_calls": info.get("backprop_calls"),
+            "collision_group_updates": info.get("collision_group_updates"),
+            "backpropagated_records": info.get("backpropagated_records"),
+            "max_collision_group_size": info.get("max_collision_group_size"),
+            "optimal": info.get("optimal"),
+            "final_cost": info.get("final_cost"),
+            "error": "",
+        }
+        row["total_expansions"] = compute_total_expansions(algorithm_name, info)
+        return row
+
+    except Exception as exc:
+        runtime = time.perf_counter() - started
+        return {
+            "instance_id": instance["id"],
+            "unsolvable_class": instance["unsolvable_class"],
+            "k": instance["num_agents"],
+            "rep": instance["rep"],
+            "environment_seed": FIXED_SEED,
+            "solver_seed": FIXED_SEED,
+            "objective": OBJECTIVE,
+            "algorithm": algorithm_name,
+            "status": "error",
+            "solved": False,
+            "runtime_sec": runtime,
+            "ct_expansions": None,
+            "high_level_iterations": None,
+            "generated": None,
+            "merges": None,
+            "low_level_calls": None,
+            "generator_calls": None,
+            "low_level_expansions": None,
+            "low_level_time_sec": None,
+            "root_low_level_expansions": None,
+            "conflict_low_level_expansions": None,
+            "merge_low_level_expansions": None,
+            "max_meta_agent_size": None,
+            "merge_replan_failures": None,
+            "rewrites": None,
+            "partial_expansions": None,
+            "full_expansions": None,
+            "operator_selection_calls": None,
+            "operator_nodes_expanded": None,
+            "complete_joint_assignments": None,
+            "collision_prunes": None,
+            "successors_generated": None,
+            "duplicate_successors": None,
+            "explored": None,
+            "reopened": None,
+            "max_open_size": None,
+            "standard_expansions": None,
+            "intermediate_expansions": None,
+            "top_level_standard_expansions": None,
+            "top_level_intermediate_expansions": None,
+            "unique_standard_states_expanded": None,
+            "generated_standard_states": None,
+            "generated_intermediate_nodes": None,
+            "recursive_calls": None,
+            "policy_searches": None,
+            "policy_cache_hits": None,
+            "policy_cache_misses": None,
+            "max_recursion_depth": None,
+            "decoupled_standard_expansions": None,
+            "subdimensional_standard_expansions": None,
+            "full_joint_standard_expansions": None,
+            "backprop_calls": None,
+            "collision_group_updates": None,
+            "backpropagated_records": None,
+            "max_collision_group_size": None,
+            "optimal": None,
+            "final_cost": None,
+            "total_expansions": None,
+            "error": repr(exc),
+        }
+
+
+# ============================================================
+# Saving and summarizing
+# ============================================================
+
+def write_json(payload: dict, path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8") as file:
+        json.dump(payload, file, indent=2)
+
+
+def write_csv(rows: Sequence[dict], path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not rows:
+        return
+    with path.open("w", newline="", encoding="utf-8") as file:
+        writer = csv.DictWriter(file, fieldnames=list(rows[0].keys()))
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def mean_ignore_none(values: Sequence[Optional[float]]) -> Optional[float]:
+    present = [float(value) for value in values if value is not None]
+    return sum(present) / len(present) if present else None
+
+
+def format_run_statuses(rows: Sequence[dict]) -> str:
+    ordered = sorted(rows, key=lambda row: (row["rep"], row["instance_id"]))
+    return "; ".join(
+        f"rep{row['rep']}:status={row.get('status', 'unknown')}"
+        for row in ordered
+    )
+
+
+def summarize_results(results: Sequence[dict]) -> List[dict]:
+    grouped: Dict[Tuple[str, int, str], List[dict]] = {}
+    for row in results:
+        key = (row["unsolvable_class"], row["k"], row["algorithm"])
+        grouped.setdefault(key, []).append(row)
+
+    summary: List[dict] = []
+    class_k_pairs = sorted({(row["unsolvable_class"], row["k"]) for row in results})
+
+    for cls_name, k in class_k_pairs:
+        out = {"unsolvable_class": cls_name, "k": k}
+        for algorithm in ALGORITHMS:
+            rows = grouped.get((cls_name, k, algorithm), [])
+            prefix = algorithm
+            out[f"{prefix} statuses"] = format_run_statuses(rows)
+            out[f"{prefix} runs"] = len(rows)
+            out[f"{prefix} timeouts"] = sum(
+                "timeout" in str(row.get("status", "")).lower() for row in rows
+            )
+            out[f"{prefix} errors"] = sum(row.get("status") == "error" for row in rows)
+            out[f"{prefix} mean runtime"] = mean_ignore_none(
+                [row.get("runtime_sec") for row in rows]
+            )
+            out[f"{prefix} mean total expansions"] = mean_ignore_none(
+                [row.get("total_expansions") for row in rows]
+            )
+            out[f"{prefix} mean final cost"] = mean_ignore_none(
+                [row.get("final_cost") for row in rows]
+            )
+
+        cbs_star_rows = grouped.get((cls_name, k, "CBS*"), [])
+        out["CBS* mean CT expansions"] = mean_ignore_none(
+            [row.get("ct_expansions") for row in cbs_star_rows]
+        )
+        out["CBS* mean low-level expansions"] = mean_ignore_none(
+            [row.get("low_level_expansions") for row in cbs_star_rows]
+        )
+        out["CBS* mean merge-search expansions"] = mean_ignore_none(
+            [row.get("merge_low_level_expansions") for row in cbs_star_rows]
+        )
+        out["CBS* mean max meta-agent size"] = mean_ignore_none(
+            [row.get("max_meta_agent_size") for row in cbs_star_rows]
+        )
+        summary.append(out)
+
+    return summary
+
+
+def add_timestamp(path: Path, timestamp: str) -> Path:
+    return path.with_name(f"{path.stem}_{timestamp}{path.suffix}")
+
+
+def print_result(row: dict) -> None:
+    runtime = row.get("runtime_sec")
+    runtime_text = f"{runtime:.4f}s" if isinstance(runtime, (int, float)) else "NA"
+    print(
+        f"  {row['algorithm']:8s} | status={str(row['status']):12s} | "
+        f"time={runtime_text:>10s} | final_cost={row.get('final_cost')} | "
+        f"total_exp={row.get('total_expansions')}"
+    )
+    if row.get("status") == "error":
+        print(f"    error: {row.get('error')}")
+
+
+# ============================================================
+# Main
+# ============================================================
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="Run the six-class reproducible unsolvable MAPF benchmark."
+    )
+    parser.add_argument("--width", type=int, default=10)
+    parser.add_argument("--height", type=int, default=10)
+    parser.add_argument("--k_min", type=int, default=5)
+    parser.add_argument("--k_max", type=int, default=40)
+    parser.add_argument("--k_step", type=int, default=5)
+    #parser.add_argument("--reps", type=int, default=10)
+    parser.add_argument("--reps", type=int, default=1)
+    parser.add_argument("--time_limit", type=float, default=30.0)
+    parser.add_argument(
+        "--algorithms",
+        nargs="+",
+        choices=ALGORITHMS,
+        default=ALGORITHMS,
+    )
+    parser.add_argument(
+        "--instances_out",
+        type=Path,
+        default=Path("data/unsolvable_instances.json"),
+    )
+    parser.add_argument(
+        "--detailed_results_out",
+        type=Path,
+        default=Path("results/unsolvable_benchmark_detailed.csv"),
+    )
+    parser.add_argument(
+        "--summary_results_out",
+        type=Path,
+        default=Path("results/unsolvable_benchmark_summary.csv"),
+    )
+    parser.add_argument("--generate_only", action="store_true")
+    parser.add_argument(
+        "--no_timestamp",
+        action="store_true",
+        help="Write result CSVs to the exact configured paths.",
+    )
+    args = parser.parse_args()
+
+    if args.width != 10 or args.height != 10:
+        print(
+            "Warning: the six generators were designed for 10x10 maps; "
+            "other sizes may not support every configured k."
+        )
+
+    if args.k_min <= 0 or args.k_step <= 0 or args.k_max < args.k_min:
+        raise ValueError("Invalid k range")
+    if args.reps <= 0:
+        raise ValueError("reps must be positive")
+    if args.time_limit <= 0:
+        raise ValueError("time_limit must be positive")
+
+    # One private environment stream, seeded exactly once with 0. This yields
+    # distinct repetitions while making the complete fixed benchmark repeatable.
+    environment_rng = random.Random(FIXED_SEED)
+    k_values = list(range(args.k_min, args.k_max + 1, args.k_step))
+
+    instances: List[dict] = []
+    for cls_name in UNSOLVABLE_CLASSES:
+        for k in k_values:
+            for rep in range(args.reps):
+                instance_id = f"{cls_name}_k{k}_rep{rep}"
+                instance = generate_unsolvable_instance(
+                    cls_name=cls_name,
+                    width=args.width,
+                    height=args.height,
+                    k=k,
+                    rng=environment_rng,
+                    instance_id=instance_id,
+                    rep=rep,
+                )
+                instances.append(instance)
+                print(f"Generated {instance_id}")
+
+    instance_payload = {
+        "benchmark": "six-class unsolvable MAPF benchmark",
+        "classes": UNSOLVABLE_CLASSES,
+        "environment_seed": FIXED_SEED,
+        "solver_seed": FIXED_SEED,
+        "objective": OBJECTIVE,
+        "width": args.width,
+        "height": args.height,
+        "k_values": k_values,
+        "repetitions": args.reps,
+        "instance_generation_order": "class, then k, then repetition",
+        "instances": instances,
+    }
+    write_json(instance_payload, args.instances_out)
+    print(f"\nSaved {len(instances)} instances to {args.instances_out}")
+
+    if args.generate_only:
+        return
+
+    results: List[dict] = []
+    for instance in instances:
+        print(f"\nInstance {instance['id']}")
+        for algorithm_name in args.algorithms:
+            row = run_algorithm(
+                instance=instance,
+                algorithm_name=algorithm_name,
+                time_limit_sec=args.time_limit,
+            )
+            results.append(row)
+            print_result(row)
+
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    detailed_path = (
+        args.detailed_results_out
+        if args.no_timestamp
+        else add_timestamp(args.detailed_results_out, timestamp)
+    )
+    summary_path = (
+        args.summary_results_out
+        if args.no_timestamp
+        else add_timestamp(args.summary_results_out, timestamp)
+    )
+
+    write_csv(results, detailed_path)
+    write_csv(summarize_results(results), summary_path)
+    print(f"\nDetailed results written to {detailed_path}")
+    print(f"Summary results written to {summary_path}")
+
+
+if __name__ == "__main__":
+    main()

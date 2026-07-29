@@ -1626,7 +1626,7 @@ class ODrMStar:
     ``python/mstar/od_mstar.py`` implementation.  The public interface matches
     the other solvers in this project::
 
-        solver = ODrMStar(graph, starts, goals, objective="SOC",
+        solver = ODrMStar(graph, starts, goals, objective="sum_of_loss",
                           max_runtime_sec=30.0)
         solution, info = solver.solve()
 
@@ -1644,7 +1644,7 @@ class ODrMStar:
         graph: Dict[Vertex, List[Vertex]],
         starts: Dict[int, Vertex],
         goals: Dict[int, Vertex],
-        objective: str = "SOC",
+        objective: str = "sum_of_loss",
         max_runtime_sec: Optional[float] = None,
         *,
         col_set_memory: bool = True,
@@ -1652,7 +1652,8 @@ class ODrMStar:
         self.objective = self._normalize_objective(objective)
         if self.objective != "sum_of_loss":
             raise ValueError(
-                "This Wagner-derived adapter currently exposes only SOC."
+                "This Wagner-derived adapter supports only the "
+                "sum_of_loss objective."
             )
         if max_runtime_sec is not None and max_runtime_sec <= 0:
             raise ValueError("max_runtime_sec must be positive or None")
@@ -1710,19 +1711,30 @@ class ODrMStar:
 
     @staticmethod
     def _normalize_objective(value: str) -> str:
+        """Return the canonical objective name used by this adapter.
+
+        Wagner's implementation minimizes sum of loss: every transition
+        contributes one per agent, except waiting at the goal, which
+        contributes zero. This is not standard sum of costs (SOC), so SOC
+        aliases are rejected rather than silently changing their meaning.
+        """
         key = value.strip().lower().replace("-", "_").replace(" ", "_")
-        if key in {
-            "soc",
-            "sum_of_costs",
-            "sum_of_cost",
-            "sum_of_loss",
-            "sol",
-            "loss",
-        }:
+
+        if key in {"sum_of_loss", "sol", "loss"}:
             return "sum_of_loss"
+
+        if key in {"soc", "sum_of_costs", "sum_of_cost"}:
+            raise ValueError(
+                "ODrMStar optimizes sum_of_loss, not standard SOC. "
+                "Use objective='sum_of_loss'."
+            )
+
         if key in {"makespan", "mksp"}:
             return "makespan"
-        raise ValueError("objective must be SOC/sum_of_costs")
+
+        raise ValueError(
+            "objective must be 'sum_of_loss' (aliases: 'sol' or 'loss')"
+        )
 
     @staticmethod
     def _initial_stats() -> Dict[str, object]:
@@ -1775,6 +1787,7 @@ class ODrMStar:
             "generator_calls": 0,
             "operator_nodes_expanded": 0,
             "final_cost": None,
+            "sum_of_loss_cost": None,
             "permanent_arrival_soc": None,
             "elapsed_sec": 0.0,
             "timeout_overrun_sec": 0.0,
@@ -1821,6 +1834,7 @@ class ODrMStar:
                 status="solution",
                 optimal=True,
                 final_cost=0,
+                sum_of_loss_cost=0,
                 permanent_arrival_soc=0,
                 generated=1,
                 generated_standard_states=1,
@@ -1881,17 +1895,18 @@ class ODrMStar:
             self._finalize_stats(stats, started=started, deadline=deadline)
             return None, stats
 
-        wagner_cost = self.path_cost(path)
+        sum_of_loss_cost = self.path_cost(path)
         permanent_cost = self.permanent_arrival_soc(path)
         stats["status"] = "solution"
         stats["optimal"] = True
-        stats["final_cost"] = wagner_cost
+        stats["final_cost"] = sum_of_loss_cost
+        stats["sum_of_loss_cost"] = sum_of_loss_cost
         stats["permanent_arrival_soc"] = permanent_cost
-        stats["costs_agree"] = wagner_cost == permanent_cost
+        stats["costs_agree"] = sum_of_loss_cost == permanent_cost
         if verbose:
             log.append(
-                "Solved with Wagner objective "
-                f"{wagner_cost}; permanent-arrival SOC={permanent_cost}"
+                "Solved with sum_of_loss="
+                f"{sum_of_loss_cost}; permanent-arrival SOC={permanent_cost}"
             )
         self._finalize_stats(stats, started=started, deadline=deadline)
         return self._pack_solution(path), stats

@@ -40,9 +40,9 @@ OFFICIAL_ARCHIVES = {
 DOWNLOAD_USER_AGENT = "CBSStar-MovingAI-Benchmark/1.0"
 
 BENCHMARK_MAPS = [
-    #"random-32-32-10",
+    "random-32-32-10",
     "warehouse-20-40-10-2-1",
-    #"den520d",
+    "den520d",
 ]
 
 # Map-specific agent counts. Add an entry for every selected map when
@@ -51,11 +51,10 @@ BENCHMARK_MAPS = [
 AGENT_COUNTS_BY_MAP: Dict[str, List[int]] = {
     "random-32-32-10": list(range(5, 41, 5)),
     "warehouse-20-40-10-2-1": list(range(5, 41, 5)),
-    "maze-32-32-2": [13],
     "den520d": list(range(5, 41, 5)),
 }
 #SCENARIO_NUMBERS = list(range(1, 26))
-SCENARIO_NUMBERS = list(range(1, 6))
+SCENARIO_NUMBERS = list(range(1, 11))
 
 ALGORITHMS = [
     "CBS",
@@ -902,20 +901,18 @@ def build_solver(
             starts=starts,
             goals=goals,
             algorithm="lacam" if algorithm_name == "LaCAM" else "lacam_star",
-            #objective="SOC",
             objective="sum_of_loss",
             max_runtime_sec=time_limit_sec,
             seed=solver_seed,
         )
 
-    if algorithm_name == "EPEA*":
-        #from mapf_algos.epea_star import EPEAStar
+    if algorithm_name == "EPEA*":        
         from mapf_algos.epea_star import EPEAStar
         return EPEAStar(
             graph=graph,
             starts=starts,
             goals=goals,
-            objective="SOC",
+            objective="sum_of_loss",
             max_runtime_sec=time_limit_sec,
         )
 
@@ -925,7 +922,7 @@ def build_solver(
             graph=graph,
             starts=starts,
             goals=goals,
-            objective="SOC",
+            objective="sum_of_loss",
             max_runtime_sec=time_limit_sec,
         )
 

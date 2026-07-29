@@ -3,9 +3,9 @@
   "classes": [
     "corridor_swap",
     "corridor_order_reversal",
-    "cycle_non_rotation",
-    "localized_cycle_unsat",
-    "cycle_leaf_direct_swap",
+    "scalable_cycle_transposition",
+    "localized_cycle_transposition",
+    "cycle_leaf_swap",
     "star_leaf_permutation"
   ],
   "environment_seed": 0,
@@ -80707,9 +80707,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k5_rep0",
+      "id": "scalable_cycle_transposition_k5_rep0",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 5,
@@ -81149,9 +81149,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k5_rep1",
+      "id": "scalable_cycle_transposition_k5_rep1",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 5,
@@ -81591,9 +81591,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k5_rep2",
+      "id": "scalable_cycle_transposition_k5_rep2",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 5,
@@ -82033,9 +82033,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k5_rep3",
+      "id": "scalable_cycle_transposition_k5_rep3",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 5,
@@ -82475,9 +82475,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k5_rep4",
+      "id": "scalable_cycle_transposition_k5_rep4",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 5,
@@ -82917,9 +82917,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k5_rep5",
+      "id": "scalable_cycle_transposition_k5_rep5",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 5,
@@ -83359,9 +83359,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k5_rep6",
+      "id": "scalable_cycle_transposition_k5_rep6",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 5,
@@ -83801,9 +83801,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k5_rep7",
+      "id": "scalable_cycle_transposition_k5_rep7",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 5,
@@ -84243,9 +84243,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k5_rep8",
+      "id": "scalable_cycle_transposition_k5_rep8",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 5,
@@ -84685,9 +84685,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k5_rep9",
+      "id": "scalable_cycle_transposition_k5_rep9",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 5,
@@ -85127,9 +85127,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k10_rep0",
+      "id": "scalable_cycle_transposition_k10_rep0",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 10,
@@ -85595,9 +85595,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k10_rep1",
+      "id": "scalable_cycle_transposition_k10_rep1",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 10,
@@ -86063,9 +86063,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k10_rep2",
+      "id": "scalable_cycle_transposition_k10_rep2",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 10,
@@ -86531,9 +86531,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k10_rep3",
+      "id": "scalable_cycle_transposition_k10_rep3",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 10,
@@ -86999,9 +86999,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k10_rep4",
+      "id": "scalable_cycle_transposition_k10_rep4",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 10,
@@ -87467,9 +87467,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k10_rep5",
+      "id": "scalable_cycle_transposition_k10_rep5",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 10,
@@ -87935,9 +87935,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k10_rep6",
+      "id": "scalable_cycle_transposition_k10_rep6",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 10,
@@ -88403,9 +88403,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k10_rep7",
+      "id": "scalable_cycle_transposition_k10_rep7",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 10,
@@ -88871,9 +88871,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k10_rep8",
+      "id": "scalable_cycle_transposition_k10_rep8",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 10,
@@ -89339,9 +89339,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k10_rep9",
+      "id": "scalable_cycle_transposition_k10_rep9",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 10,
@@ -89807,9 +89807,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k15_rep0",
+      "id": "scalable_cycle_transposition_k15_rep0",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 15,
@@ -90299,9 +90299,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k15_rep1",
+      "id": "scalable_cycle_transposition_k15_rep1",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 15,
@@ -90791,9 +90791,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k15_rep2",
+      "id": "scalable_cycle_transposition_k15_rep2",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 15,
@@ -91283,9 +91283,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k15_rep3",
+      "id": "scalable_cycle_transposition_k15_rep3",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 15,
@@ -91775,9 +91775,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k15_rep4",
+      "id": "scalable_cycle_transposition_k15_rep4",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 15,
@@ -92267,9 +92267,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k15_rep5",
+      "id": "scalable_cycle_transposition_k15_rep5",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 15,
@@ -92759,9 +92759,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k15_rep6",
+      "id": "scalable_cycle_transposition_k15_rep6",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 15,
@@ -93251,9 +93251,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k15_rep7",
+      "id": "scalable_cycle_transposition_k15_rep7",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 15,
@@ -93743,9 +93743,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k15_rep8",
+      "id": "scalable_cycle_transposition_k15_rep8",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 15,
@@ -94235,9 +94235,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k15_rep9",
+      "id": "scalable_cycle_transposition_k15_rep9",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 15,
@@ -94727,9 +94727,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k20_rep0",
+      "id": "scalable_cycle_transposition_k20_rep0",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 20,
@@ -95245,9 +95245,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k20_rep1",
+      "id": "scalable_cycle_transposition_k20_rep1",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 20,
@@ -95763,9 +95763,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k20_rep2",
+      "id": "scalable_cycle_transposition_k20_rep2",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 20,
@@ -96281,9 +96281,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k20_rep3",
+      "id": "scalable_cycle_transposition_k20_rep3",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 20,
@@ -96799,9 +96799,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k20_rep4",
+      "id": "scalable_cycle_transposition_k20_rep4",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 20,
@@ -97317,9 +97317,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k20_rep5",
+      "id": "scalable_cycle_transposition_k20_rep5",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 20,
@@ -97835,9 +97835,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k20_rep6",
+      "id": "scalable_cycle_transposition_k20_rep6",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 20,
@@ -98353,9 +98353,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k20_rep7",
+      "id": "scalable_cycle_transposition_k20_rep7",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 20,
@@ -98871,9 +98871,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k20_rep8",
+      "id": "scalable_cycle_transposition_k20_rep8",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 20,
@@ -99389,9 +99389,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k20_rep9",
+      "id": "scalable_cycle_transposition_k20_rep9",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 20,
@@ -99907,9 +99907,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k25_rep0",
+      "id": "scalable_cycle_transposition_k25_rep0",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 25,
@@ -100449,9 +100449,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k25_rep1",
+      "id": "scalable_cycle_transposition_k25_rep1",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 25,
@@ -100991,9 +100991,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k25_rep2",
+      "id": "scalable_cycle_transposition_k25_rep2",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 25,
@@ -101533,9 +101533,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k25_rep3",
+      "id": "scalable_cycle_transposition_k25_rep3",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 25,
@@ -102075,9 +102075,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k25_rep4",
+      "id": "scalable_cycle_transposition_k25_rep4",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 25,
@@ -102617,9 +102617,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k25_rep5",
+      "id": "scalable_cycle_transposition_k25_rep5",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 25,
@@ -103159,9 +103159,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k25_rep6",
+      "id": "scalable_cycle_transposition_k25_rep6",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 25,
@@ -103701,9 +103701,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k25_rep7",
+      "id": "scalable_cycle_transposition_k25_rep7",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 25,
@@ -104243,9 +104243,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k25_rep8",
+      "id": "scalable_cycle_transposition_k25_rep8",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 25,
@@ -104785,9 +104785,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k25_rep9",
+      "id": "scalable_cycle_transposition_k25_rep9",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 25,
@@ -105327,9 +105327,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k30_rep0",
+      "id": "scalable_cycle_transposition_k30_rep0",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 30,
@@ -105895,9 +105895,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k30_rep1",
+      "id": "scalable_cycle_transposition_k30_rep1",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 30,
@@ -106463,9 +106463,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k30_rep2",
+      "id": "scalable_cycle_transposition_k30_rep2",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 30,
@@ -107031,9 +107031,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k30_rep3",
+      "id": "scalable_cycle_transposition_k30_rep3",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 30,
@@ -107599,9 +107599,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k30_rep4",
+      "id": "scalable_cycle_transposition_k30_rep4",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 30,
@@ -108167,9 +108167,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k30_rep5",
+      "id": "scalable_cycle_transposition_k30_rep5",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 30,
@@ -108735,9 +108735,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k30_rep6",
+      "id": "scalable_cycle_transposition_k30_rep6",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 30,
@@ -109303,9 +109303,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k30_rep7",
+      "id": "scalable_cycle_transposition_k30_rep7",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 30,
@@ -109871,9 +109871,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k30_rep8",
+      "id": "scalable_cycle_transposition_k30_rep8",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 30,
@@ -110439,9 +110439,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k30_rep9",
+      "id": "scalable_cycle_transposition_k30_rep9",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 30,
@@ -111007,9 +111007,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k35_rep0",
+      "id": "scalable_cycle_transposition_k35_rep0",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 35,
@@ -111599,9 +111599,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k35_rep1",
+      "id": "scalable_cycle_transposition_k35_rep1",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 35,
@@ -112191,9 +112191,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k35_rep2",
+      "id": "scalable_cycle_transposition_k35_rep2",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 35,
@@ -112783,9 +112783,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k35_rep3",
+      "id": "scalable_cycle_transposition_k35_rep3",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 35,
@@ -113375,9 +113375,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k35_rep4",
+      "id": "scalable_cycle_transposition_k35_rep4",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 35,
@@ -113967,9 +113967,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k35_rep5",
+      "id": "scalable_cycle_transposition_k35_rep5",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 35,
@@ -114559,9 +114559,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k35_rep6",
+      "id": "scalable_cycle_transposition_k35_rep6",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 35,
@@ -115151,9 +115151,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k35_rep7",
+      "id": "scalable_cycle_transposition_k35_rep7",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 35,
@@ -115743,9 +115743,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k35_rep8",
+      "id": "scalable_cycle_transposition_k35_rep8",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 35,
@@ -116335,9 +116335,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k35_rep9",
+      "id": "scalable_cycle_transposition_k35_rep9",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 35,
@@ -116927,9 +116927,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k40_rep0",
+      "id": "scalable_cycle_transposition_k40_rep0",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 40,
@@ -117545,9 +117545,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k40_rep1",
+      "id": "scalable_cycle_transposition_k40_rep1",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 40,
@@ -118163,9 +118163,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k40_rep2",
+      "id": "scalable_cycle_transposition_k40_rep2",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 40,
@@ -118781,9 +118781,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k40_rep3",
+      "id": "scalable_cycle_transposition_k40_rep3",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 40,
@@ -119399,9 +119399,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k40_rep4",
+      "id": "scalable_cycle_transposition_k40_rep4",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 40,
@@ -120017,9 +120017,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k40_rep5",
+      "id": "scalable_cycle_transposition_k40_rep5",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 40,
@@ -120635,9 +120635,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k40_rep6",
+      "id": "scalable_cycle_transposition_k40_rep6",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 40,
@@ -121253,9 +121253,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k40_rep7",
+      "id": "scalable_cycle_transposition_k40_rep7",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 40,
@@ -121871,9 +121871,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k40_rep8",
+      "id": "scalable_cycle_transposition_k40_rep8",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 40,
@@ -122489,9 +122489,9 @@
       }
     },
     {
-      "id": "cycle_non_rotation_k40_rep9",
+      "id": "scalable_cycle_transposition_k40_rep9",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_non_rotation",
+      "unsolvable_class": "scalable_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 40,
@@ -123107,9 +123107,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k5_rep0",
+      "id": "localized_cycle_transposition_k5_rep0",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 5,
@@ -123513,9 +123513,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k5_rep1",
+      "id": "localized_cycle_transposition_k5_rep1",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 5,
@@ -123919,9 +123919,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k5_rep2",
+      "id": "localized_cycle_transposition_k5_rep2",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 5,
@@ -124325,9 +124325,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k5_rep3",
+      "id": "localized_cycle_transposition_k5_rep3",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 5,
@@ -124731,9 +124731,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k5_rep4",
+      "id": "localized_cycle_transposition_k5_rep4",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 5,
@@ -125137,9 +125137,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k5_rep5",
+      "id": "localized_cycle_transposition_k5_rep5",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 5,
@@ -125543,9 +125543,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k5_rep6",
+      "id": "localized_cycle_transposition_k5_rep6",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 5,
@@ -125949,9 +125949,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k5_rep7",
+      "id": "localized_cycle_transposition_k5_rep7",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 5,
@@ -126355,9 +126355,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k5_rep8",
+      "id": "localized_cycle_transposition_k5_rep8",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 5,
@@ -126761,9 +126761,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k5_rep9",
+      "id": "localized_cycle_transposition_k5_rep9",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 5,
@@ -127167,9 +127167,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k10_rep0",
+      "id": "localized_cycle_transposition_k10_rep0",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 10,
@@ -127493,9 +127493,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k10_rep1",
+      "id": "localized_cycle_transposition_k10_rep1",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 10,
@@ -127819,9 +127819,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k10_rep2",
+      "id": "localized_cycle_transposition_k10_rep2",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 10,
@@ -128145,9 +128145,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k10_rep3",
+      "id": "localized_cycle_transposition_k10_rep3",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 10,
@@ -128471,9 +128471,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k10_rep4",
+      "id": "localized_cycle_transposition_k10_rep4",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 10,
@@ -128797,9 +128797,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k10_rep5",
+      "id": "localized_cycle_transposition_k10_rep5",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 10,
@@ -129123,9 +129123,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k10_rep6",
+      "id": "localized_cycle_transposition_k10_rep6",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 10,
@@ -129449,9 +129449,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k10_rep7",
+      "id": "localized_cycle_transposition_k10_rep7",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 10,
@@ -129775,9 +129775,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k10_rep8",
+      "id": "localized_cycle_transposition_k10_rep8",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 10,
@@ -130101,9 +130101,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k10_rep9",
+      "id": "localized_cycle_transposition_k10_rep9",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 10,
@@ -130427,9 +130427,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k15_rep0",
+      "id": "localized_cycle_transposition_k15_rep0",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 15,
@@ -130793,9 +130793,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k15_rep1",
+      "id": "localized_cycle_transposition_k15_rep1",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 15,
@@ -131159,9 +131159,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k15_rep2",
+      "id": "localized_cycle_transposition_k15_rep2",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 15,
@@ -131525,9 +131525,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k15_rep3",
+      "id": "localized_cycle_transposition_k15_rep3",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 15,
@@ -131891,9 +131891,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k15_rep4",
+      "id": "localized_cycle_transposition_k15_rep4",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 15,
@@ -132257,9 +132257,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k15_rep5",
+      "id": "localized_cycle_transposition_k15_rep5",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 15,
@@ -132623,9 +132623,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k15_rep6",
+      "id": "localized_cycle_transposition_k15_rep6",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 15,
@@ -132989,9 +132989,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k15_rep7",
+      "id": "localized_cycle_transposition_k15_rep7",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 15,
@@ -133355,9 +133355,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k15_rep8",
+      "id": "localized_cycle_transposition_k15_rep8",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 15,
@@ -133721,9 +133721,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k15_rep9",
+      "id": "localized_cycle_transposition_k15_rep9",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 15,
@@ -134087,9 +134087,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k20_rep0",
+      "id": "localized_cycle_transposition_k20_rep0",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 20,
@@ -134493,9 +134493,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k20_rep1",
+      "id": "localized_cycle_transposition_k20_rep1",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 20,
@@ -134899,9 +134899,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k20_rep2",
+      "id": "localized_cycle_transposition_k20_rep2",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 20,
@@ -135305,9 +135305,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k20_rep3",
+      "id": "localized_cycle_transposition_k20_rep3",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 20,
@@ -135711,9 +135711,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k20_rep4",
+      "id": "localized_cycle_transposition_k20_rep4",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 20,
@@ -136117,9 +136117,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k20_rep5",
+      "id": "localized_cycle_transposition_k20_rep5",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 20,
@@ -136523,9 +136523,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k20_rep6",
+      "id": "localized_cycle_transposition_k20_rep6",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 20,
@@ -136929,9 +136929,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k20_rep7",
+      "id": "localized_cycle_transposition_k20_rep7",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 20,
@@ -137335,9 +137335,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k20_rep8",
+      "id": "localized_cycle_transposition_k20_rep8",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 20,
@@ -137741,9 +137741,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k20_rep9",
+      "id": "localized_cycle_transposition_k20_rep9",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 20,
@@ -138147,9 +138147,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k25_rep0",
+      "id": "localized_cycle_transposition_k25_rep0",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 25,
@@ -138593,9 +138593,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k25_rep1",
+      "id": "localized_cycle_transposition_k25_rep1",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 25,
@@ -139039,9 +139039,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k25_rep2",
+      "id": "localized_cycle_transposition_k25_rep2",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 25,
@@ -139485,9 +139485,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k25_rep3",
+      "id": "localized_cycle_transposition_k25_rep3",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 25,
@@ -139931,9 +139931,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k25_rep4",
+      "id": "localized_cycle_transposition_k25_rep4",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 25,
@@ -140377,9 +140377,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k25_rep5",
+      "id": "localized_cycle_transposition_k25_rep5",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 25,
@@ -140823,9 +140823,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k25_rep6",
+      "id": "localized_cycle_transposition_k25_rep6",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 25,
@@ -141269,9 +141269,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k25_rep7",
+      "id": "localized_cycle_transposition_k25_rep7",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 25,
@@ -141715,9 +141715,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k25_rep8",
+      "id": "localized_cycle_transposition_k25_rep8",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 25,
@@ -142161,9 +142161,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k25_rep9",
+      "id": "localized_cycle_transposition_k25_rep9",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 25,
@@ -142607,9 +142607,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k30_rep0",
+      "id": "localized_cycle_transposition_k30_rep0",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 30,
@@ -143093,9 +143093,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k30_rep1",
+      "id": "localized_cycle_transposition_k30_rep1",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 30,
@@ -143579,9 +143579,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k30_rep2",
+      "id": "localized_cycle_transposition_k30_rep2",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 30,
@@ -144065,9 +144065,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k30_rep3",
+      "id": "localized_cycle_transposition_k30_rep3",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 30,
@@ -144551,9 +144551,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k30_rep4",
+      "id": "localized_cycle_transposition_k30_rep4",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 30,
@@ -145037,9 +145037,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k30_rep5",
+      "id": "localized_cycle_transposition_k30_rep5",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 30,
@@ -145523,9 +145523,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k30_rep6",
+      "id": "localized_cycle_transposition_k30_rep6",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 30,
@@ -146009,9 +146009,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k30_rep7",
+      "id": "localized_cycle_transposition_k30_rep7",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 30,
@@ -146495,9 +146495,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k30_rep8",
+      "id": "localized_cycle_transposition_k30_rep8",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 30,
@@ -146981,9 +146981,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k30_rep9",
+      "id": "localized_cycle_transposition_k30_rep9",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 30,
@@ -147467,9 +147467,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k35_rep0",
+      "id": "localized_cycle_transposition_k35_rep0",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 35,
@@ -147993,9 +147993,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k35_rep1",
+      "id": "localized_cycle_transposition_k35_rep1",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 35,
@@ -148519,9 +148519,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k35_rep2",
+      "id": "localized_cycle_transposition_k35_rep2",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 35,
@@ -149045,9 +149045,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k35_rep3",
+      "id": "localized_cycle_transposition_k35_rep3",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 35,
@@ -149571,9 +149571,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k35_rep4",
+      "id": "localized_cycle_transposition_k35_rep4",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 35,
@@ -150097,9 +150097,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k35_rep5",
+      "id": "localized_cycle_transposition_k35_rep5",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 35,
@@ -150623,9 +150623,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k35_rep6",
+      "id": "localized_cycle_transposition_k35_rep6",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 35,
@@ -151149,9 +151149,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k35_rep7",
+      "id": "localized_cycle_transposition_k35_rep7",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 35,
@@ -151675,9 +151675,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k35_rep8",
+      "id": "localized_cycle_transposition_k35_rep8",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 35,
@@ -152201,9 +152201,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k35_rep9",
+      "id": "localized_cycle_transposition_k35_rep9",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 35,
@@ -152727,9 +152727,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k40_rep0",
+      "id": "localized_cycle_transposition_k40_rep0",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 40,
@@ -153293,9 +153293,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k40_rep1",
+      "id": "localized_cycle_transposition_k40_rep1",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 40,
@@ -153859,9 +153859,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k40_rep2",
+      "id": "localized_cycle_transposition_k40_rep2",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 40,
@@ -154425,9 +154425,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k40_rep3",
+      "id": "localized_cycle_transposition_k40_rep3",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 40,
@@ -154991,9 +154991,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k40_rep4",
+      "id": "localized_cycle_transposition_k40_rep4",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 40,
@@ -155557,9 +155557,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k40_rep5",
+      "id": "localized_cycle_transposition_k40_rep5",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 40,
@@ -156123,9 +156123,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k40_rep6",
+      "id": "localized_cycle_transposition_k40_rep6",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 40,
@@ -156689,9 +156689,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k40_rep7",
+      "id": "localized_cycle_transposition_k40_rep7",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 40,
@@ -157255,9 +157255,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k40_rep8",
+      "id": "localized_cycle_transposition_k40_rep8",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 40,
@@ -157821,9 +157821,9 @@
       }
     },
     {
-      "id": "localized_cycle_unsat_k40_rep9",
+      "id": "localized_cycle_transposition_k40_rep9",
       "label": "unsolvable",
-      "unsolvable_class": "localized_cycle_unsat",
+      "unsolvable_class": "localized_cycle_transposition",
       "width": 10,
       "height": 10,
       "num_agents": 40,
@@ -158387,9 +158387,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k5_rep0",
+      "id": "cycle_leaf_swap_k5_rep0",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 5,
@@ -158830,9 +158830,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k5_rep1",
+      "id": "cycle_leaf_swap_k5_rep1",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 5,
@@ -159273,9 +159273,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k5_rep2",
+      "id": "cycle_leaf_swap_k5_rep2",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 5,
@@ -159716,9 +159716,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k5_rep3",
+      "id": "cycle_leaf_swap_k5_rep3",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 5,
@@ -160159,9 +160159,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k5_rep4",
+      "id": "cycle_leaf_swap_k5_rep4",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 5,
@@ -160602,9 +160602,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k5_rep5",
+      "id": "cycle_leaf_swap_k5_rep5",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 5,
@@ -161045,9 +161045,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k5_rep6",
+      "id": "cycle_leaf_swap_k5_rep6",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 5,
@@ -161488,9 +161488,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k5_rep7",
+      "id": "cycle_leaf_swap_k5_rep7",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 5,
@@ -161931,9 +161931,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k5_rep8",
+      "id": "cycle_leaf_swap_k5_rep8",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 5,
@@ -162374,9 +162374,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k5_rep9",
+      "id": "cycle_leaf_swap_k5_rep9",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 5,
@@ -162817,9 +162817,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k10_rep0",
+      "id": "cycle_leaf_swap_k10_rep0",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 10,
@@ -163128,9 +163128,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k10_rep1",
+      "id": "cycle_leaf_swap_k10_rep1",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 10,
@@ -163439,9 +163439,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k10_rep2",
+      "id": "cycle_leaf_swap_k10_rep2",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 10,
@@ -163750,9 +163750,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k10_rep3",
+      "id": "cycle_leaf_swap_k10_rep3",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 10,
@@ -164061,9 +164061,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k10_rep4",
+      "id": "cycle_leaf_swap_k10_rep4",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 10,
@@ -164372,9 +164372,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k10_rep5",
+      "id": "cycle_leaf_swap_k10_rep5",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 10,
@@ -164683,9 +164683,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k10_rep6",
+      "id": "cycle_leaf_swap_k10_rep6",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 10,
@@ -164994,9 +164994,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k10_rep7",
+      "id": "cycle_leaf_swap_k10_rep7",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 10,
@@ -165305,9 +165305,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k10_rep8",
+      "id": "cycle_leaf_swap_k10_rep8",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 10,
@@ -165616,9 +165616,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k10_rep9",
+      "id": "cycle_leaf_swap_k10_rep9",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 10,
@@ -165927,9 +165927,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k15_rep0",
+      "id": "cycle_leaf_swap_k15_rep0",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 15,
@@ -166278,9 +166278,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k15_rep1",
+      "id": "cycle_leaf_swap_k15_rep1",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 15,
@@ -166629,9 +166629,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k15_rep2",
+      "id": "cycle_leaf_swap_k15_rep2",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 15,
@@ -166980,9 +166980,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k15_rep3",
+      "id": "cycle_leaf_swap_k15_rep3",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 15,
@@ -167331,9 +167331,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k15_rep4",
+      "id": "cycle_leaf_swap_k15_rep4",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 15,
@@ -167682,9 +167682,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k15_rep5",
+      "id": "cycle_leaf_swap_k15_rep5",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 15,
@@ -168033,9 +168033,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k15_rep6",
+      "id": "cycle_leaf_swap_k15_rep6",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 15,
@@ -168384,9 +168384,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k15_rep7",
+      "id": "cycle_leaf_swap_k15_rep7",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 15,
@@ -168735,9 +168735,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k15_rep8",
+      "id": "cycle_leaf_swap_k15_rep8",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 15,
@@ -169086,9 +169086,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k15_rep9",
+      "id": "cycle_leaf_swap_k15_rep9",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 15,
@@ -169437,9 +169437,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k20_rep0",
+      "id": "cycle_leaf_swap_k20_rep0",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 20,
@@ -169828,9 +169828,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k20_rep1",
+      "id": "cycle_leaf_swap_k20_rep1",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 20,
@@ -170219,9 +170219,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k20_rep2",
+      "id": "cycle_leaf_swap_k20_rep2",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 20,
@@ -170610,9 +170610,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k20_rep3",
+      "id": "cycle_leaf_swap_k20_rep3",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 20,
@@ -171001,9 +171001,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k20_rep4",
+      "id": "cycle_leaf_swap_k20_rep4",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 20,
@@ -171392,9 +171392,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k20_rep5",
+      "id": "cycle_leaf_swap_k20_rep5",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 20,
@@ -171783,9 +171783,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k20_rep6",
+      "id": "cycle_leaf_swap_k20_rep6",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 20,
@@ -172174,9 +172174,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k20_rep7",
+      "id": "cycle_leaf_swap_k20_rep7",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 20,
@@ -172565,9 +172565,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k20_rep8",
+      "id": "cycle_leaf_swap_k20_rep8",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 20,
@@ -172956,9 +172956,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k20_rep9",
+      "id": "cycle_leaf_swap_k20_rep9",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 20,
@@ -173347,9 +173347,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k25_rep0",
+      "id": "cycle_leaf_swap_k25_rep0",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 25,
@@ -173778,9 +173778,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k25_rep1",
+      "id": "cycle_leaf_swap_k25_rep1",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 25,
@@ -174209,9 +174209,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k25_rep2",
+      "id": "cycle_leaf_swap_k25_rep2",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 25,
@@ -174640,9 +174640,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k25_rep3",
+      "id": "cycle_leaf_swap_k25_rep3",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 25,
@@ -175071,9 +175071,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k25_rep4",
+      "id": "cycle_leaf_swap_k25_rep4",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 25,
@@ -175502,9 +175502,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k25_rep5",
+      "id": "cycle_leaf_swap_k25_rep5",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 25,
@@ -175933,9 +175933,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k25_rep6",
+      "id": "cycle_leaf_swap_k25_rep6",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 25,
@@ -176364,9 +176364,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k25_rep7",
+      "id": "cycle_leaf_swap_k25_rep7",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 25,
@@ -176795,9 +176795,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k25_rep8",
+      "id": "cycle_leaf_swap_k25_rep8",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 25,
@@ -177226,9 +177226,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k25_rep9",
+      "id": "cycle_leaf_swap_k25_rep9",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 25,
@@ -177657,9 +177657,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k30_rep0",
+      "id": "cycle_leaf_swap_k30_rep0",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 30,
@@ -178128,9 +178128,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k30_rep1",
+      "id": "cycle_leaf_swap_k30_rep1",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 30,
@@ -178599,9 +178599,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k30_rep2",
+      "id": "cycle_leaf_swap_k30_rep2",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 30,
@@ -179070,9 +179070,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k30_rep3",
+      "id": "cycle_leaf_swap_k30_rep3",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 30,
@@ -179541,9 +179541,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k30_rep4",
+      "id": "cycle_leaf_swap_k30_rep4",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 30,
@@ -180012,9 +180012,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k30_rep5",
+      "id": "cycle_leaf_swap_k30_rep5",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 30,
@@ -180483,9 +180483,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k30_rep6",
+      "id": "cycle_leaf_swap_k30_rep6",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 30,
@@ -180954,9 +180954,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k30_rep7",
+      "id": "cycle_leaf_swap_k30_rep7",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 30,
@@ -181425,9 +181425,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k30_rep8",
+      "id": "cycle_leaf_swap_k30_rep8",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 30,
@@ -181896,9 +181896,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k30_rep9",
+      "id": "cycle_leaf_swap_k30_rep9",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 30,
@@ -182367,9 +182367,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k35_rep0",
+      "id": "cycle_leaf_swap_k35_rep0",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 35,
@@ -182878,9 +182878,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k35_rep1",
+      "id": "cycle_leaf_swap_k35_rep1",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 35,
@@ -183389,9 +183389,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k35_rep2",
+      "id": "cycle_leaf_swap_k35_rep2",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 35,
@@ -183900,9 +183900,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k35_rep3",
+      "id": "cycle_leaf_swap_k35_rep3",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 35,
@@ -184411,9 +184411,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k35_rep4",
+      "id": "cycle_leaf_swap_k35_rep4",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 35,
@@ -184922,9 +184922,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k35_rep5",
+      "id": "cycle_leaf_swap_k35_rep5",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 35,
@@ -185433,9 +185433,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k35_rep6",
+      "id": "cycle_leaf_swap_k35_rep6",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 35,
@@ -185944,9 +185944,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k35_rep7",
+      "id": "cycle_leaf_swap_k35_rep7",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 35,
@@ -186455,9 +186455,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k35_rep8",
+      "id": "cycle_leaf_swap_k35_rep8",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 35,
@@ -186966,9 +186966,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k35_rep9",
+      "id": "cycle_leaf_swap_k35_rep9",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 35,
@@ -187477,9 +187477,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k40_rep0",
+      "id": "cycle_leaf_swap_k40_rep0",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 40,
@@ -188028,9 +188028,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k40_rep1",
+      "id": "cycle_leaf_swap_k40_rep1",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 40,
@@ -188579,9 +188579,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k40_rep2",
+      "id": "cycle_leaf_swap_k40_rep2",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 40,
@@ -189130,9 +189130,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k40_rep3",
+      "id": "cycle_leaf_swap_k40_rep3",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 40,
@@ -189681,9 +189681,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k40_rep4",
+      "id": "cycle_leaf_swap_k40_rep4",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 40,
@@ -190232,9 +190232,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k40_rep5",
+      "id": "cycle_leaf_swap_k40_rep5",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 40,
@@ -190783,9 +190783,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k40_rep6",
+      "id": "cycle_leaf_swap_k40_rep6",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 40,
@@ -191334,9 +191334,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k40_rep7",
+      "id": "cycle_leaf_swap_k40_rep7",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 40,
@@ -191885,9 +191885,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k40_rep8",
+      "id": "cycle_leaf_swap_k40_rep8",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 40,
@@ -192436,9 +192436,9 @@
       }
     },
     {
-      "id": "cycle_leaf_direct_swap_k40_rep9",
+      "id": "cycle_leaf_swap_k40_rep9",
       "label": "unsolvable",
-      "unsolvable_class": "cycle_leaf_direct_swap",
+      "unsolvable_class": "cycle_leaf_swap",
       "width": 10,
       "height": 10,
       "num_agents": 40,

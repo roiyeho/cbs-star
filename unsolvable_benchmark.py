@@ -4,8 +4,6 @@ from __future__ import annotations
 
 The environment generator uses one private pseudorandom stream initialized
 with seed 0. All randomized solver runs also receive the literal seed 0.
-The benchmark optimizes the sum-of-loss objective and uses the first-party
-module names ``cbs_optimized`` and ``cbs_star_optimized``.
 """
 
 import argparse
@@ -19,6 +17,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from cbs_optimized import CBS
+#from cbs_star_basic import CBSStar
 from cbs_star_optimized import CBSStar
 from mapf_algos.lacam import LaCAM
 from mapf_algos.epea_star import EPEAStar
@@ -33,9 +32,9 @@ OBJECTIVE = "sum_of_loss"
 UNSOLVABLE_CLASSES = [
     "corridor_swap",
     "corridor_order_reversal",
-    "cycle_non_rotation",
-    "localized_cycle_unsat",
-    "cycle_leaf_direct_swap",
+    "scalable_cycle_transposition",
+    "localized_cycle_transposition",
+    "cycle_leaf_swap",
     "star_leaf_permutation",
 ]
 
@@ -567,7 +566,7 @@ def make_star_leaf_permutation(
         core_agents=core_agents,
     )
 
-def make_localized_cycle_unsat(
+def make_localized_cycle_transposition(
     width: int,
     height: int,
     k: int,
@@ -576,7 +575,8 @@ def make_localized_cycle_unsat(
     rep: int,
     seed: int,
 ) -> dict:
-    """
+    """Localized cycle transposition with a four-agent unsolvable core.
+
     Four agents form a small unsolvable core on a fully occupied 2x2 cycle.
     Every additional agent is a mobile distractor placed on a disconnected
     one-cell-wide lane.
@@ -604,17 +604,17 @@ def make_localized_cycle_unsat(
 
     if k < core_size:
         raise ValueError(
-            f"localized_cycle_unsat requires k >= {core_size}"
+            f"localized_cycle_transposition requires k >= {core_size}"
         )
 
     if width < 2:
         raise ValueError(
-            "localized_cycle_unsat requires width >= 2 so distractors can move"
+            "localized_cycle_transposition requires width >= 2 so distractors can move"
         )
 
     if height < 4:
         raise ValueError(
-            "localized_cycle_unsat requires height >= 4"
+            "localized_cycle_transposition requires height >= 4"
         )
 
     # A fully occupied 2x2 cycle in the upper-left corner.
@@ -652,7 +652,7 @@ def make_localized_cycle_unsat(
 
     if num_distractors > 0 and not lane_rows:
         raise ValueError(
-            "localized_cycle_unsat has no room for distractor lanes; "
+            "localized_cycle_transposition has no room for distractor lanes; "
             "increase height"
         )
 
@@ -664,7 +664,7 @@ def make_localized_cycle_unsat(
 
     if num_distractors > total_capacity:
         raise ValueError(
-            f"localized_cycle_unsat with k={k} needs room for "
+            f"localized_cycle_transposition with k={k} needs room for "
             f"{num_distractors} distractors, but a {width}x{height} map "
             f"supports only {total_capacity} mobile distractors. "
             "Increase width or height."
@@ -725,7 +725,7 @@ def make_localized_cycle_unsat(
 
     return make_instance_dict(
         instance_id=instance_id,
-        cls_name="localized_cycle_unsat",
+        cls_name="localized_cycle_transposition",
         width=width,
         height=height,
         free=free,
@@ -930,7 +930,7 @@ def is_induced_cycle(
 
     return seen == S
 
-def make_cycle_non_rotation(
+def make_scalable_cycle_transposition(
     width: int,
     height: int,
     k: int,
@@ -939,13 +939,14 @@ def make_cycle_non_rotation(
     rep: int,
     seed: int,
 ) -> dict:
-    """
-    A fully occupied cycle whose goal assignment is not a cyclic rotation.
+    """Scalable cycle transposition on a fully occupied cycle.
 
-    If k is odd, use k-1 agents in the cycle and one isolated bystander.
+    The goal assignment swaps two adjacent agents and is therefore not a
+    cyclic rotation. If k is odd, the cycle contains k-1 agents and the
+    remaining agent is an isolated bystander.
     """
     if k < 5:
-        raise ValueError("cycle_non_rotation requires k >= 5")
+        raise ValueError("scalable_cycle_transposition requires k >= 5")
 
     cycle_len = k if k % 2 == 0 else k - 1
 
@@ -995,7 +996,7 @@ def make_cycle_non_rotation(
 
     return make_instance_dict(
         instance_id=instance_id,
-        cls_name="cycle_non_rotation",
+        cls_name="scalable_cycle_transposition",
         width=width,
         height=height,
         free=free,
@@ -1028,7 +1029,7 @@ def _long_disconnected_snake_path(
 
     return path
 
-def make_cycle_leaf_direct_swap(
+def make_cycle_leaf_swap(
     width: int,
     height: int,
     k: int,
@@ -1037,20 +1038,17 @@ def make_cycle_leaf_direct_swap(
     rep: int,
     seed: int,
 ) -> dict:
-    """Five-agent cycle-and-leaf direct swap plus mobile distractors.
+    """Cycle--leaf swap with a five-agent core and mobile distractors.
 
-    This is a deliberately simpler counterpart to
-    ``cycle_leaf_cross_exchange``. The agent at the cycle-side bridge endpoint
-    swaps goals directly with the leaf agent. The fully occupied bridge cannot
-    be traversed by any legal simultaneous cycle rotation, so the instance is
-    unsolvable. For k >= 15, the two algorithms are typically of the same
-    order of magnitude on this class.
+    The agent at the cycle-side bridge endpoint swaps goals with the leaf
+    agent. The fully occupied bridge cannot be traversed by a legal simultaneous
+    cycle rotation, so the instance is unsolvable.
     """
     if k < 5 or k > 40:
-        raise ValueError("cycle_leaf_direct_swap requires 5 <= k <= 40")
+        raise ValueError("cycle_leaf_swap requires 5 <= k <= 40")
 
     if width < 10 or height < 10:
-        raise ValueError("cycle_leaf_direct_swap requires at least 10x10")
+        raise ValueError("cycle_leaf_swap requires at least 10x10")
 
     cycle = [
         (0, 0),
@@ -1103,7 +1101,7 @@ def make_cycle_leaf_direct_swap(
 
     return make_instance_dict(
         instance_id=instance_id,
-        cls_name="cycle_leaf_direct_swap",
+        cls_name="cycle_leaf_swap",
         width=width,
         height=height,
         free=free,
@@ -1131,9 +1129,9 @@ def generate_unsolvable_instance(
     generators = {
         "corridor_swap": make_corridor_swap,
         "corridor_order_reversal": make_corridor_order_reversal,
-        "cycle_non_rotation": make_cycle_non_rotation,
-        "localized_cycle_unsat": make_localized_cycle_unsat,
-        "cycle_leaf_direct_swap": make_cycle_leaf_direct_swap,
+        "scalable_cycle_transposition": make_scalable_cycle_transposition,
+        "localized_cycle_transposition": make_localized_cycle_transposition,
+        "cycle_leaf_swap": make_cycle_leaf_swap,
         "star_leaf_permutation": make_star_leaf_permutation,
     }
 
@@ -1480,6 +1478,7 @@ def main() -> None:
     parser.add_argument("--k_max", type=int, default=40)
     parser.add_argument("--k_step", type=int, default=5)
     parser.add_argument("--reps", type=int, default=10)
+    #parser.add_argument("--reps", type=int, default=1)
     parser.add_argument("--time_limit", type=float, default=30.0)
     parser.add_argument(
         "--algorithms",
