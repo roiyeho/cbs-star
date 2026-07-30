@@ -20,10 +20,9 @@ Adapter changes:
 * the project constructor/solve interface;
 * one monotonic wall-clock deadline shared by every operation;
 * detailed benchmark statistics;
-* deterministic random seeds;
-* conventional LaCAM sum-of-loss used internally by the search;
-* permanent-arrival SOC reported as ``final_cost``;
-* native sum-of-loss retained as ``sum_of_loss_cost``.
+* conventional LaCAM sum-of-loss used as the search and reported objective;
+* permanent-arrival SOC retained as an additional diagnostic;
+* deterministic seeds propagated to LaCAM and PIBT.
 
 Copyright (c) 2024 Keisuke Okumura
 
@@ -345,16 +344,15 @@ class LaCAM:
         official graph-rewiring refinement active until optimality, OPEN
         exhaustion, or timeout.
     objective:
-        SOC aliases are accepted for interface compatibility. The search uses
-        LaCAM's native sum-of-loss objective, while ``final_cost`` reports the
-        permanent-arrival SOC of the returned solution.
+        LaCAM and LaCAM* use their native memoryless sum-of-loss objective. 
+        ``final_cost`` reports sum of loss, while ``permanent_arrival_soc`` 
+        is retained as a diagnostic.
     max_runtime_sec:
         Optional shared monotonic wall-clock limit.
     seed:
-        Seed for LaCAM's lazy-tree and priority-order tie breaking.
+        Seed for LaCAM's priority-order tie breaking and PIBT's move tie breaking.
     pibt_seed:
-        PIBT tie-breaking seed. The upstream branch constructs PIBT without
-        passing LaCAM's seed, so ``None`` deliberately means 0 for fidelity.
+        Optional separate PIBT seed. If omitted, ``seed`` is used.
     """
 
     def __init__(
@@ -363,7 +361,7 @@ class LaCAM:
         starts: Dict[int, Vertex],
         goals: Dict[int, Vertex],
         algorithm: str = "lacam_star",
-        objective: str = "SOC",
+        objective: str = "sum_of_loss",
         max_runtime_sec: Optional[float] = None,
         seed: int = 0,
         *,
@@ -373,7 +371,7 @@ class LaCAM:
         self.objective = self._normalize_objective(objective)
         self.max_runtime_sec = max_runtime_sec
         self.seed = int(seed)
-        self.pibt_seed = 0 if pibt_seed is None else int(pibt_seed)
+        self.pibt_seed = self.seed if pibt_seed is None else int(pibt_seed)
 
         if max_runtime_sec is not None and max_runtime_sec <= 0:
             raise ValueError("max_runtime_sec must be positive or None")
@@ -694,10 +692,9 @@ class LaCAM:
             sum_of_loss_cost = self.path_cost(path)
             soc_cost = self.permanent_arrival_soc(path)
 
-            # LaCAM/LaCAM* still search under their native sum-of-loss
-            # objective. For cross-algorithm evaluation, report the
-            # permanent-arrival SOC of the returned solution as final_cost.
-            self._stats["final_cost"] = soc_cost
+            # Report the objective optimized by LaCAM and LaCAM* as final_cost.
+            # Permanent-arrival SOC is retained only as a diagnostic.
+            self._stats["final_cost"] = sum_of_loss_cost
             self._stats["sum_of_loss_cost"] = sum_of_loss_cost
             self._stats["permanent_arrival_soc"] = soc_cost
             self._stats["costs_agree"] = sum_of_loss_cost == soc_cost
@@ -705,7 +702,7 @@ class LaCAM:
             if verbose:
                 log.append(
                     f"solved with sum-of-loss={sum_of_loss_cost}; "
-                    f"reported SOC={soc_cost}"
+                    f"diagnostic SOC={soc_cost}"
                 )
 
             if flg_star:
@@ -743,10 +740,9 @@ class LaCAM:
                 soc_cost = self.permanent_arrival_soc(path)
                 # Distinguish a completed optimal/first-solution return from
                 # an incumbent returned because the time limit expired.
-                #self._stats["status"] = "solution_timeout"
-                self._stats["status"] = "solution_t"
+                self._stats["status"] = "solution_t"  # solution timeout
                 self._stats["termination_reason"] = "timeout_with_incumbent"
-                self._stats["final_cost"] = soc_cost
+                self._stats["final_cost"] = sum_of_loss_cost
                 self._stats["sum_of_loss_cost"] = sum_of_loss_cost
                 self._stats["permanent_arrival_soc"] = soc_cost
                 self._stats["costs_agree"] = sum_of_loss_cost == soc_cost
@@ -754,7 +750,7 @@ class LaCAM:
                 if verbose:
                     log.append(
                         f"timeout incumbent: sum-of-loss={sum_of_loss_cost}; "
-                        f"reported SOC={soc_cost}"
+                        f"diagnostic SOC={soc_cost}"
                     )
 
                 return self._pack_solution(path), self._stats
@@ -821,7 +817,7 @@ class LaCAM:
         )
 
     def permanent_arrival_soc(self, path: Sequence[JointConfig]) -> int:
-        """Compute permanent-arrival SOC for reporting and evaluation."""
+        """Compute permanent-arrival SOC as an additional diagnostic."""
         if not path:
             return 0
 
@@ -913,7 +909,7 @@ class LaCAM:
             "implementation": "official_pylacam_pibt_adapter",
             "objective": self.objective,
             "search_objective": "sum_of_loss",
-            "reported_cost_objective": "SOC",
+            "reported_cost_objective": "sum_of_loss",
             "optimal_for": "sum_of_loss",
             "optimal": False,
             "timed_out": False,
@@ -984,10 +980,10 @@ class LaCAM:
     @staticmethod
     def _normalize_objective(value: str) -> str:
         key = value.strip().lower().replace("-", "_").replace(" ", "_")
-        if key in {"soc", "sum_of_costs", "sum_of_loss", "sol", "loss"}:
+        if key in {"sum_of_loss", "sol", "loss"}:
             return "sum_of_loss"
         raise ValueError(
-            "The official Python PIBT branch supports only SOC/sum_of_loss"
+            "LaCAM and LaCAM* support only the sum-of-loss objective."
         )
 
 
