@@ -16,12 +16,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
-from cbs_optimized import CBS
+from cbs_optimized_old import CBS
 #from cbs_star_basic import CBSStar
 from cbs_star_optimized import CBSStar
 from mapf_algos.lacam import LaCAM
 from mapf_algos.epea_star import EPEAStar
-from mapf_algos.odrm_star import ODrMStar
+from mapf_algos.odrm_star_old import ODrMStar
 
 
 Vertex = Tuple[int, int]

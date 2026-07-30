@@ -39,22 +39,71 @@ OFFICIAL_ARCHIVES = {
 }
 DOWNLOAD_USER_AGENT = "CBSStar-MovingAI-Benchmark/1.0"
 
+# BENCHMARK_MAPS = [
+#     #"empty-8-8",
+#     #"empty-32-32",
+#     "random-32-32-10",  # (1)
+#     "random-64-64-10",  # (2)
+#     "room-32-32-4",  # (3)
+#     "room-64-64-8",  # (4)
+#     #"room-64-64-16",
+#     "maze-32-32-2",  # (5)
+#     "maze-32-32-4",  # (6)
+#     #"warehouse-10-20-10-2-1", # (7)
+#     #"warehouse-10-20-10-2-2", # (8)
+#     #"warehouse-20-40-10-2-1",
+#     #"warehouse-20-40-10-2-2",
+#     "den520d", # (9)
+#     "ost003d", # (10)
+#     "brc202d", # (11)
+#     #"orz900d",  # too difficult
+#     "lt_gallowstemplar_n" # (12)
+# ]
+
 BENCHMARK_MAPS = [
+    "empty-32-32",
+
     "random-32-32-10",
-    "warehouse-20-40-10-2-1",
-    "den520d",
+    "random-64-64-10",
+
+    "room-32-32-4",
+    #"room-64-64-8",
+
+    #"maze-32-32-2",
+    #"maze-32-32-4",
+
+    #"warehouse-10-20-10-2-1",
+    #"warehouse-20-40-10-2-1",
+
+    #"den520d",
+    #"ost003d",
+    #"brc202d",
 ]
 
 # Map-specific agent counts. Add an entry for every selected map when
 # CONFIG["agent_counts"] is None. A common override can instead be supplied
 # through CONFIG["agent_counts"].
 AGENT_COUNTS_BY_MAP: Dict[str, List[int]] = {
+    "empty-8-8": list(range(5, 41, 5)),
+    "empty-32-32": list(range(5, 41, 5)),
     "random-32-32-10": list(range(5, 41, 5)),
+    "random-64-64-10": list(range(5, 41, 5)),
+    "room-32-32-4": list(range(5, 41, 5)),
+    "room-64-64-8": list(range(5, 41, 5)),
+    "room-64-64-16": list(range(5, 41, 5)),
+    "maze-32-32-2": list(range(5, 41, 5)),
+    "warehouse-10-20-10-2-1": list(range(5, 41, 5)),
+    "warehouse-10-20-10-2-2": list(range(5, 41, 5)),
     "warehouse-20-40-10-2-1": list(range(5, 41, 5)),
+    "warehouse-20-40-10-2-2": list(range(5, 41, 5)),
     "den520d": list(range(5, 41, 5)),
+    "ost003d": list(range(5, 41, 5)),
+    "brc202d": list(range(5, 41, 5)),
+    "orz900d": list(range(5, 41, 5)),
+    "lt_gallowstemplar_n": list(range(5, 41, 5))
 }
-#SCENARIO_NUMBERS = list(range(1, 26))
-SCENARIO_NUMBERS = list(range(1, 11))
+
+SCENARIO_NUMBERS = list(range(1, 26))
 
 ALGORITHMS = [
     "CBS",
@@ -874,7 +923,6 @@ def build_solver(
             graph=graph,
             starts=starts,
             goals=goals,
-            #objective="SOC",
             objective="sum_of_loss",
             max_runtime_sec=time_limit_sec,
         )
@@ -888,7 +936,6 @@ def build_solver(
             graph=graph,
             starts=starts,
             goals=goals,
-            #objective="SOC",
             objective="sum_of_loss",
             max_runtime_sec=time_limit_sec,
         )

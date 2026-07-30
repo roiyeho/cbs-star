@@ -42,8 +42,12 @@ class CTNode:
 
 
 class CBS:
-    """
-    Standard Conflict-Based Search.
+    """Standard Conflict-Based Search.
+
+    The default objective is sum-of-loss: every transition costs one except
+    waiting at the agent's goal, which costs zero. Makespan is also supported.
+    Standard permanent-arrival SOC is intentionally not exposed because it is
+    a different objective.
     """
 
     def __init__(
@@ -51,13 +55,32 @@ class CBS:
         graph: Dict[Vertex, List[Vertex]],
         starts: Dict[int, Vertex],
         goals: Dict[int, Vertex],
-        objective: str = "SOC",
+        objective: str = "sum_of_loss",
         max_runtime_sec: Optional[float] = None,
     ):
+        objective_key = (
+            objective.strip().lower().replace("-", "_").replace(" ", "_")
+        )
+        if objective_key in {"sum_of_loss", "sol", "loss"}:
+            normalized_objective = "sum_of_loss"
+        elif objective_key == "makespan":
+            normalized_objective = "makespan"
+        elif objective_key in {"soc", "sum_of_costs", "sum_of_cost"}:
+            raise ValueError(
+                "SOC/sum_of_costs is a different objective and is not "
+                "implemented by this basic CBS solver; use objective="
+                "'sum_of_loss'."
+            )
+        else:
+            raise ValueError(
+                "Unknown objective "
+                f"{objective!r}; expected 'sum_of_loss' or 'makespan'."
+            )
+
         self.graph = graph
         self.starts = starts
         self.goals = goals
-        self.objective = objective
+        self.objective = normalized_objective
         self.max_runtime_sec = max_runtime_sec
 
         self.agents = tuple(sorted(starts.keys()))
@@ -101,17 +124,46 @@ class CBS:
     def heuristic(self, agent: int, v: Vertex) -> float:
         return self.dist_to_goal[agent].get(v, float("inf"))
 
-    def path_cost(self, path: Path) -> int:
-        return len(path) - 1
+    def transition_cost(
+        self,
+        agent: int,
+        source: Vertex,
+        target: Vertex,
+    ) -> int:
+        """Return the cost of one single-agent transition.
+
+        Under sum-of-loss, a goal-to-goal wait costs zero; every other
+        transition costs one. Makespan uses unit transition costs.
+        """
+        if self.objective == "makespan":
+            return 1
+
+        goal = self.goals[agent]
+        return 0 if source == goal and target == goal else 1
+
+    def path_cost(self, agent: int, path: Path) -> int:
+        if self.objective == "makespan":
+            return len(path) - 1
+
+        return sum(
+            self.transition_cost(agent, path[t], path[t + 1])
+            for t in range(len(path) - 1)
+        )
 
     def solution_cost(self, paths: Dict[int, Path]) -> int:
-        if self.objective == "SOC":
-            return sum(self.path_cost(p) for p in paths.values())
+        if not paths:
+            return 0
 
-        if self.objective == "makespan":
-            return max(self.path_cost(p) for p in paths.values())
+        if self.objective == "sum_of_loss":
+            return sum(
+                self.path_cost(agent, path)
+                for agent, path in paths.items()
+            )
 
-        raise ValueError(f"Unknown objective: {self.objective}")
+        return max(
+            self.path_cost(agent, path)
+            for agent, path in paths.items()
+        )
 
     def loc(self, path: Path, t: int) -> Vertex:
         if t < len(path):
@@ -246,7 +298,7 @@ class CBS:
                     continue
 
                 t_next = t + 1
-                g_next = g + 1
+                g_next = g + self.transition_cost(agent, v, v_next)
                 state_next = (v_next, t_next)
 
                 if g_next < best.get(state_next, float("inf")):

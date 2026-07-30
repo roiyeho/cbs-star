@@ -83,7 +83,8 @@ class CBSStar:
 
     The algorithm extends CBS by detecting repeated joint configurations
     involving the most recently replanned meta-agent. A detected loop triggers
-    the merge and joint replanning of the meta-agents in the current conflict.
+    the permanent merge and joint replanning of all meta-agents involved in the
+    repeated joint configuration.
     """
 
     def __init__(
@@ -190,10 +191,6 @@ class CBSStar:
 
     def _q_goal(self, m: MetaAgent) -> JointConfig:
         return tuple(self.goals[a] for a in self._agents_of(m))
-
-    @staticmethod
-    def _loc_joint(path: JointPath, t: int) -> JointConfig:
-        return path[t] if t < len(path) else path[-1]
 
     @staticmethod
     def _loc_internal(path: InternalPath, t: int) -> Hashable:
@@ -406,23 +403,6 @@ class CBSStar:
 
     def _agent_path_views(
         self,
-        Pi: Dict[MetaAgent, JointPath],
-    ) -> Dict[int, Tuple[JointPath, int]]:
-        """Map each agent to a public joint path and component index."""
-        views: Dict[int, Tuple[JointPath, int]] = {}
-        for meta_agent, joint_path in Pi.items():
-            for local_i, agent in enumerate(self._agents_of(meta_agent)):
-                views[agent] = (joint_path, local_i)
-        return views
-
-    @staticmethod
-    def _view_loc(view: Tuple[JointPath, int], t: int) -> Vertex:
-        path, local_i = view
-        config = path[t] if t < len(path) else path[-1]
-        return config[local_i]
-
-    def _internal_agent_path_views(
-        self,
         Pi: Dict[MetaAgent, InternalPath],
     ) -> Dict[int, Tuple[InternalPath, int, bool]]:
         views: Dict[int, Tuple[InternalPath, int, bool]] = {}
@@ -436,7 +416,7 @@ class CBSStar:
         return views
 
     @staticmethod
-    def _internal_view_loc(
+    def _view_loc(
         view: Tuple[InternalPath, int, bool],
         t: int,
     ) -> Vertex:
@@ -829,88 +809,91 @@ class CBSStar:
 
         return None, expansions, "fail"
 
-    def _soc_low_level_search_uncached(
+    def _reconstruct_soc_timed_path(
+        self,
+        state: Tuple[JointConfig, int, int],
+        parent: Dict[
+            Tuple[JointConfig, int, int],
+            Optional[Tuple[Tuple[JointConfig, int, int], bool]],
+        ],
+    ) -> JointPath:
+        path: JointPath = []
+        current = state
+        while True:
+            previous = parent[current]
+            if previous is None:
+                path.append(current[0])
+                break
+            previous_state, advanced_time = previous
+            if advanced_time:
+                path.append(current[0])
+            current = previous_state
+        path.reverse()
+        return path
+
+    def _reconstruct_soc_timeless_path(
+        self,
+        state: Tuple[JointConfig, int],
+        parent: Dict[
+            Tuple[JointConfig, int],
+            Optional[Tuple[Tuple[JointConfig, int], bool]],
+        ],
+    ) -> JointPath:
+        path: JointPath = []
+        current = state
+        while True:
+            previous = parent[current]
+            if previous is None:
+                path.append(current[0])
+                break
+            previous_state, advanced_time = previous
+            if advanced_time:
+                path.append(current[0])
+            current = previous_state
+        path.reverse()
+        return path
+
+    def _soc_shortest_path_no_time(
         self,
         m: MetaAgent,
-        C: FrozenSet[Constraint],
+        q_start: JointConfig,
+        settled_mask: int,
         deadline: Optional[float] = None,
-    ) -> Tuple[Optional[JointPath], int, str]:
-        """Optimal constrained SOC search with one shared timeless phase.
-
-        Before the last relevant temporal constraint has been processed, a
-        state records ``(configuration, time, settled_mask)``. Afterwards,
-        time is replaced by ``None`` and all boundary states share the same
-        finite ``(configuration, settled_mask)`` graph. This avoids launching
-        a separate timeless suffix search from every temporal boundary state.
-        """
-        q_start = self._q_start(m)
+    ) -> Tuple[Optional[JointPath], int, int, str]:
+        """Optimal SOC suffix search in the finite (configuration, mask) graph."""
         number_agents = len(m)
         all_settled = (1 << number_agents) - 1
-        index = self._compile_constraints(m, C)
-
-        for local_i, source in enumerate(q_start):
-            if source in index.vertex.get((local_i, 0), frozenset()):
-                return None, 0, "fail"
-
-        h_start = self._soc_heuristic(m, q_start, 0)
+        h_start = self._soc_heuristic(m, q_start, settled_mask)
         if h_start >= 10**9:
-            return None, 0, "fail"
+            return None, 0, 0, "fail"
 
-        # time=None denotes the finite timeless phase after the move leaving
-        # the last constrained timestep. The settled mask remains part of the
-        # state because standard SOC charges only agents that are not settled.
-        SOCHybridState = Tuple[JointConfig, Optional[int], int]
-        start_time: Optional[int] = 0 if index.latest_time >= 0 else None
-        start_state: SOCHybridState = (q_start, start_time, 0)
-
+        start = (q_start, settled_mask)
         counter = itertools.count()
-        open_list = [(h_start, h_start, 0, next(counter), start_state)]
-        best_g: Dict[SOCHybridState, int] = {start_state: 0}
+        open_list = [(h_start, h_start, 0, next(counter), start)]
+        best_g = {start: 0}
         parent: Dict[
-            SOCHybridState,
-            Optional[Tuple[SOCHybridState, bool]],
-        ] = {start_state: None}
+            Tuple[JointConfig, int],
+            Optional[Tuple[Tuple[JointConfig, int], bool]],
+        ] = {start: None}
         expansions = 0
-
-        def reconstruct(state: SOCHybridState) -> JointPath:
-            path: JointPath = []
-            current = state
-            while True:
-                previous = parent[current]
-                if previous is None:
-                    path.append(current[0])
-                    break
-                previous_state, advanced_time = previous
-                if advanced_time:
-                    path.append(current[0])
-                current = previous_state
-            path.reverse()
-            return path
 
         try:
             while open_list:
                 self._check_deadline(deadline)
                 _f, _h, g, _tie, state = heapq.heappop(open_list)
-                q, t, mask = state
-
+                q, mask = state
                 if g != best_g.get(state):
                     continue
 
                 expansions += 1
+                if mask == all_settled:
+                    path = self._reconstruct_soc_timeless_path(state, parent)
+                    return path, g, expansions, "success"
 
-                if mask == all_settled and (
-                    t is None or self._safe_terminal_indexed(q, t, index)
-                ):
-                    return reconstruct(state), expansions, "success"
-
-                # Settling an agent at its goal is a zero-time, zero-cost
-                # transition. Future constraints remain enforceable because a
-                # settled agent is forced to wait in every movement successor.
                 for new_mask in self._settlement_masks(m, q, mask):
-                    next_state: SOCHybridState = (q, t, new_mask)
+                    next_state = (q, new_mask)
                     if g >= best_g.get(next_state, 10**18):
                         continue
-
                     best_g[next_state] = g
                     parent[next_state] = (state, False)
                     h = self._soc_heuristic(m, q, new_mask)
@@ -920,38 +903,15 @@ class CBSStar:
                     )
 
                 step_cost = number_agents - mask.bit_count()
-
-                if t is None:
-                    successor_iter = self._joint_successors(
-                        q,
-                        forced_wait_mask=mask,
-                        deadline=deadline,
-                    )
-                else:
-                    successor_iter = self._joint_successors(
-                        q,
-                        constraint_index=index,
-                        time_step=t,
-                        forced_wait_mask=mask,
-                        deadline=deadline,
-                    )
-
-                for q_next in successor_iter:
-                    if t is None:
-                        next_time = None
-                    elif t >= index.latest_time:
-                        # This move still checks edge constraints at t and
-                        # vertex constraints at t+1 before time is collapsed.
-                        next_time = None
-                    else:
-                        next_time = t + 1
-
-                    next_state = (q_next, next_time, mask)
+                for q_next in self._joint_successors(
+                    q,
+                    forced_wait_mask=mask,
+                    deadline=deadline,
+                ):
+                    next_state = (q_next, mask)
                     new_g = g + step_cost
-
                     if new_g >= best_g.get(next_state, 10**18):
                         continue
-
                     best_g[next_state] = new_g
                     parent[next_state] = (state, True)
                     h = self._soc_heuristic(m, q_next, mask)
@@ -959,10 +919,118 @@ class CBSStar:
                         open_list,
                         (new_g + h, h, new_g, next(counter), next_state),
                     )
+        except _SearchTimeout:
+            return None, 0, expansions, "timeout"
 
+        return None, 0, expansions, "fail"
+
+    def _soc_low_level_search_uncached(
+        self,
+        m: MetaAgent,
+        C: FrozenSet[Constraint],
+        deadline: Optional[float] = None,
+    ) -> Tuple[Optional[JointPath], int, str]:
+        """Optimal constrained low-level search for standard SOC."""
+        q_start = self._q_start(m)
+        number_agents = len(m)
+        all_settled = (1 << number_agents) - 1
+        index = self._compile_constraints(m, C)
+
+        for local_i, source in enumerate(q_start):
+            if source in index.vertex.get((local_i, 0), frozenset()):
+                return None, 0, "fail"
+
+        start = (q_start, 0, 0)
+        h_start = self._soc_heuristic(m, q_start, 0)
+        if h_start >= 10**9:
+            return None, 0, "fail"
+
+        counter = itertools.count()
+        open_list = [(h_start, h_start, 0, next(counter), start)]
+        best_g = {start: 0}
+        parent: Dict[
+            Tuple[JointConfig, int, int],
+            Optional[Tuple[Tuple[JointConfig, int, int], bool]],
+        ] = {start: None}
+        best_path: Optional[JointPath] = None
+        best_cost = 10**18
+        expansions = 0
+
+        try:
+            while open_list:
+                self._check_deadline(deadline)
+                f, _h, g, _tie, state = heapq.heappop(open_list)
+                q, t, mask = state
+                if g != best_g.get(state):
+                    continue
+
+                if best_path is not None and best_cost <= f:
+                    return best_path, expansions, "success"
+
+                expansions += 1
+                if mask == all_settled and self._safe_terminal_indexed(
+                    q, t, index
+                ):
+                    path = self._reconstruct_soc_timed_path(state, parent)
+                    return path, expansions, "success"
+
+                if index.latest_time < t:
+                    suffix, suffix_cost, suffix_expansions, status = (
+                        self._soc_shortest_path_no_time(
+                            m,
+                            q,
+                            mask,
+                            deadline,
+                        )
+                    )
+                    expansions += suffix_expansions
+                    if status == "timeout":
+                        return None, expansions, "timeout"
+                    if suffix is not None:
+                        prefix = self._reconstruct_soc_timed_path(state, parent)
+                        candidate = prefix + suffix[1:]
+                        candidate_cost = g + suffix_cost
+                        if candidate_cost < best_cost:
+                            best_path = candidate
+                            best_cost = candidate_cost
+                    continue
+
+                for new_mask in self._settlement_masks(m, q, mask):
+                    next_state = (q, t, new_mask)
+                    if g >= best_g.get(next_state, 10**18):
+                        continue
+                    best_g[next_state] = g
+                    parent[next_state] = (state, False)
+                    h = self._soc_heuristic(m, q, new_mask)
+                    heapq.heappush(
+                        open_list,
+                        (g + h, h, g, next(counter), next_state),
+                    )
+
+                step_cost = number_agents - mask.bit_count()
+                for q_next in self._joint_successors(
+                    q,
+                    constraint_index=index,
+                    time_step=t,
+                    forced_wait_mask=mask,
+                    deadline=deadline,
+                ):
+                    next_state = (q_next, t + 1, mask)
+                    new_g = g + step_cost
+                    if new_g >= best_g.get(next_state, 10**18):
+                        continue
+                    best_g[next_state] = new_g
+                    parent[next_state] = (state, True)
+                    h = self._soc_heuristic(m, q_next, mask)
+                    heapq.heappush(
+                        open_list,
+                        (new_g + h, h, new_g, next(counter), next_state),
+                    )
         except _SearchTimeout:
             return None, expansions, "timeout"
 
+        if best_path is not None:
+            return best_path, expansions, "success"
         return None, expansions, "fail"
 
     def shortest_path_no_time(
@@ -1032,10 +1100,9 @@ class CBSStar:
     ) -> Tuple[Optional[InternalPath], int, str]:
         """Run the direct singleton search or the generic joint search.
 
-        Singleton meta-agents use the direct low-level A* structure. For a
-        joint meta-agent, temporal states are retained only while constraints
-        can still apply. The search then enters one shared timeless phase,
-        instead of launching a separate suffix A* from every boundary state.
+        Singleton meta-agents use the same direct low-level A* structure as
+        optimized CBS. Joint configurations and recursive successor generation
+        are used only after agents have actually been merged.
         """
         if self.objective == "SOC":
             path, expansions, status = self._soc_low_level_search_uncached(
@@ -1059,25 +1126,33 @@ class CBSStar:
 
         index = self._compile_constraints(m, C)
 
+        # Reject a vertex constraint on the initial configuration immediately.
         for local_i, source in enumerate(q_start):
             if source in index.vertex.get((local_i, 0), frozenset()):
                 return None, 0, "fail"
 
-        # A state is (configuration, time).  time=None denotes the finite,
-        # timeless phase after every temporal constraint has expired.
-        HybridState = Tuple[JointConfig, Optional[int]]
-        start_time: Optional[int] = 0 if index.latest_time >= 0 else None
-        start_state: HybridState = (q_start, start_time)
-
         counter = itertools.count()
-        OPEN = [(h_start, h_start, 0, next(counter), start_state)]
-        best_g: Dict[HybridState, int] = {start_state: 0}
-        parent: Dict[HybridState, Optional[HybridState]] = {start_state: None}
+        start_state = (q_start, 0)
+
+        # f, h, g, tie, configuration, time
+        OPEN = [
+            (h_start, h_start, 0, next(counter), q_start, 0)
+        ]
+
+        # Best-g suppression happens before insertion into OPEN.
+        best_g: Dict[Tuple[JointConfig, int], int] = {start_state: 0}
+        parent: Dict[
+            Tuple[JointConfig, int],
+            Optional[Tuple[JointConfig, int]],
+        ] = {start_state: None}
+
+        pi_best: Optional[JointPath] = None
+        c_best = 10**18
         expansions = 0
 
-        def reconstruct(state: HybridState) -> JointPath:
+        def reconstruct(state: Tuple[JointConfig, int]) -> JointPath:
             path: JointPath = []
-            current: Optional[HybridState] = state
+            current: Optional[Tuple[JointConfig, int]] = state
             while current is not None:
                 path.append(current[0])
                 current = parent[current]
@@ -1087,59 +1162,72 @@ class CBSStar:
         try:
             while OPEN:
                 self._check_deadline(deadline)
-                _f, _h, g, _tie, state = heapq.heappop(OPEN)
-                q, t = state
+                f, _h, g, _tie, q, t = heapq.heappop(OPEN)
+                current_state = (q, t)
 
-                if g != best_g.get(state):
+                if g != best_g.get(current_state):
                     continue
+
+                if pi_best is not None and c_best <= f:
+                    return pi_best, expansions, "success"
 
                 expansions += 1
 
-                if q == q_goal and (
-                    t is None or self._safe_terminal_indexed(q, t, index)
+                if q == q_goal and self._safe_terminal_indexed(q, t, index):
+                    return reconstruct(current_state), expansions, "success"
+
+                if index.latest_time < t:
+                    rho, suffix_expansions, suffix_status = (
+                        self.shortest_path_no_time(
+                            m,
+                            q,
+                            q_goal,
+                            deadline,
+                        )
+                    )
+                    expansions += suffix_expansions
+
+                    if suffix_status == "timeout":
+                        return None, expansions, "timeout"
+
+                    if rho is not None:
+                        prefix = reconstruct(current_state)
+                        pi = prefix + rho[1:]
+                        c = g + self._internal_path_cost(m, rho)
+
+                        if c < c_best:
+                            pi_best = pi
+                            c_best = c
+
+                    # Do not create unbounded time states after all relevant
+                    # temporal constraints have expired.
+                    continue
+
+                for q_next in self._joint_successors(
+                    q,
+                    constraint_index=index,
+                    time_step=t,
+                    deadline=deadline,
                 ):
-                    return reconstruct(state), expansions, "success"
-
-                if t is None:
-                    successor_iter = self._joint_successors(
-                        q,
-                        deadline=deadline,
-                    )
-                else:
-                    successor_iter = self._joint_successors(
-                        q,
-                        constraint_index=index,
-                        time_step=t,
-                        deadline=deadline,
-                    )
-
-                for q_next in successor_iter:
-                    if t is None:
-                        next_time = None
-                    elif t >= index.latest_time:
-                        # The move from t=latest_time to t+1 still obeys edge
-                        # constraints at latest_time. Its destination is the
-                        # first timeless state.
-                        next_time = None
-                    else:
-                        next_time = t + 1
-
-                    next_state: HybridState = (q_next, next_time)
+                    next_state = (q_next, t + 1)
                     ng = g + self.delta(m, q, q_next)
 
                     if ng >= best_g.get(next_state, 10**18):
                         continue
 
                     best_g[next_state] = ng
-                    parent[next_state] = state
+                    parent[next_state] = current_state
                     h = self.heuristic(m, q_next)
                     heapq.heappush(
                         OPEN,
-                        (ng + h, h, ng, next(counter), next_state),
+                        (ng + h, h, ng, next(counter), q_next, t + 1),
                     )
 
         except _SearchTimeout:
             return None, expansions, "timeout"
+
+        if pi_best is not None:
+            return pi_best, expansions, "success"
 
         return None, expansions, "fail"
 
@@ -1193,19 +1281,12 @@ class CBSStar:
 
     def find_first_conflict(
         self,
-        Pi: Dict[MetaAgent, JointPath],
-        M: FrozenSet[MetaAgent],
+        Pi: Dict[MetaAgent, InternalPath],
     ) -> Optional[Conflict]:
-        """Return the first conflict without materializing individual paths.
-
-        Each agent is represented by a lightweight ``(joint_path, index)``
-        view, avoiding the O(kT) path-copy allocation previously performed at
-        every expanded CT node. Conflict order is unchanged.
-        """
-        del M  # Pi already identifies the current partition.
+        """Return the first conflict using raw paths for singleton agents."""
         views = self._agent_path_views(Pi)
         final_time = max(
-            (len(path) - 1 for path, _local_i in views.values()),
+            (len(path) - 1 for path, _index, _singleton in views.values()),
             default=0,
         )
 
@@ -1249,91 +1330,6 @@ class CBSStar:
                 view = views[agent]
                 source = self._view_loc(view, t)
                 target = self._view_loc(view, t + 1)
-                if source == target:
-                    continue
-
-                other = traversed.get((target, source))
-                if other is not None:
-                    if other < agent:
-                        candidate = (
-                            other, agent, target, source, source, target
-                        )
-                    else:
-                        candidate = (
-                            agent, other, source, target, target, source
-                        )
-
-                    if best_edge is None or candidate[:2] < best_edge[:2]:
-                        best_edge = candidate
-
-                traversed[(source, target)] = agent
-
-            if best_edge is not None:
-                a1, a2, u1, v1, u2, v2 = best_edge
-                return Conflict(
-                    kind="edge",
-                    a1=a1,
-                    a2=a2,
-                    time=t,
-                    u1=u1,
-                    v1=v1,
-                    u2=u2,
-                    v2=v2,
-                )
-
-        return None
-
-    def _find_first_conflict_internal(
-        self,
-        Pi: Dict[MetaAgent, InternalPath],
-    ) -> Optional[Conflict]:
-        """Return the first conflict using raw paths for singleton agents."""
-        views = self._internal_agent_path_views(Pi)
-        final_time = max(
-            (len(path) - 1 for path, _index, _singleton in views.values()),
-            default=0,
-        )
-
-        for t in range(final_time + 1):
-            first_at_vertex: Dict[Vertex, int] = {}
-            best_vertex_pair: Optional[Tuple[int, int, Vertex]] = None
-
-            for agent in self.agents:
-                vertex = self._internal_view_loc(views[agent], t)
-                first = first_at_vertex.get(vertex)
-                if first is None:
-                    first_at_vertex[vertex] = agent
-                    continue
-
-                candidate = (first, agent, vertex)
-                if (
-                    best_vertex_pair is None
-                    or candidate[:2] < best_vertex_pair[:2]
-                ):
-                    best_vertex_pair = candidate
-
-            if best_vertex_pair is not None:
-                a1, a2, vertex = best_vertex_pair
-                return Conflict(
-                    kind="vertex",
-                    a1=a1,
-                    a2=a2,
-                    time=t,
-                    vertex=vertex,
-                )
-
-            if t == final_time:
-                continue
-
-            traversed: Dict[Tuple[Vertex, Vertex], int] = {}
-            best_edge: Optional[
-                Tuple[int, int, Vertex, Vertex, Vertex, Vertex]
-            ] = None
-
-            for agent in self.agents:
-                view = views[agent]
-                source = self._internal_view_loc(view, t)
-                target = self._internal_view_loc(view, t + 1)
                 if source == target:
                     continue
 
@@ -1523,7 +1519,7 @@ class CBSStar:
 
         return frozenset()
 
-    def _detect_joint_loop_internal(
+    def detect_joint_loop(
         self,
         Pi: Dict[MetaAgent, InternalPath],
         M: FrozenSet[MetaAgent],
@@ -1589,21 +1585,6 @@ class CBSStar:
             t += 1
 
         return frozenset()
-
-    def detect_joint_loop(
-        self,
-        Pi: Dict[MetaAgent, JointPath],
-        M: FrozenSet[MetaAgent],
-        m_new: MetaAgent,
-    ) -> FrozenSet[MetaAgent]:
-        """Public wrapper accepting the original joint-path representation."""
-        internal: Dict[MetaAgent, InternalPath] = {}
-        for m, path in Pi.items():
-            if len(m) == 1:
-                internal[m] = [config[0] for config in path]
-            else:
-                internal[m] = path
-        return self._detect_joint_loop_internal(internal, M, m_new)
 
     def solve(self, verbose: bool = False):
         """Run CBS-Star and return ``(solution, statistics)``.
@@ -1829,12 +1810,12 @@ class CBSStar:
                     f"cost={N.cost}, M={[sorted(m) for m in N.M]}, |C|={len(N.C)}"
                 )
 
-            # Find the current conflict first. A loop is only a trigger;
-            # when one is detected, merge the two meta-agents involved in this
-            # conflict rather than every meta-agent in the repeated set.
+            # Return a conflict-free solution before loop detection. If an
+            # unresolved conflict remains and a nonterminal loop is detected,
+            # merge every meta-agent participating in the repeated set.
             conflict_detection_calls += 1
             detection_started = time.perf_counter()
-            chi = self._find_first_conflict_internal(N.Pi)
+            chi = self.find_first_conflict(N.Pi)
             conflict_detection_time_sec += (
                 time.perf_counter() - detection_started
             )
@@ -1848,7 +1829,7 @@ class CBSStar:
             if N.m_new is not None:
                 loop_detection_calls += 1
                 detection_started = time.perf_counter()
-                S = self._detect_joint_loop_internal(N.Pi, N.M, N.m_new)
+                S = self.detect_joint_loop(N.Pi, N.M, N.m_new)
                 loop_detection_time_sec += (
                     time.perf_counter() - detection_started
                 )
@@ -1856,24 +1837,17 @@ class CBSStar:
                 S = frozenset()
 
             if S:
-                m1 = next(m for m in N.M if chi.a1 in m)
-                m2 = next(m for m in N.M if chi.a2 in m)
-                if m1 == m2:
-                    raise RuntimeError(
-                        "Joint low-level path contains an internal conflict."
-                    )
-
-                merge_pair = frozenset({m1, m2})
-                merged = m1 | m2
+                merge_group = S
+                merged = frozenset().union(*merge_group)
                 merges += 1
                 merge_sizes.append(len(merged))
                 max_meta_agent_size = max(max_meta_agent_size, len(merged))
 
-                new_M = frozenset((N.M - merge_pair) | {merged})
+                new_M = frozenset((N.M - merge_group) | {merged})
                 new_Pi = dict(N.Pi)
                 removed_cost = 0
 
-                for m in merge_pair:
+                for m in merge_group:
                     if self.objective in {"SOC", "sum_of_loss"}:
                         removed_cost += self._internal_path_cost(m, N.Pi[m])
                     new_Pi.pop(m, None)
@@ -1890,8 +1864,7 @@ class CBSStar:
                 if verbose:
                     log.append(
                         f"  loop detected among {[sorted(m) for m in S]}; "
-                        f"merge conflict pair {sorted(m1)} and {sorted(m2)} "
-                        f"-> {sorted(merged)}; "
+                        f"merge all -> {sorted(merged)}; "
                         f"replan={'ok' if new_path is not None else 'fail'}"
                     )
 

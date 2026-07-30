@@ -829,128 +829,20 @@ class CBSStar:
 
         return None, expansions, "fail"
 
-    def _reconstruct_soc_timed_path(
-        self,
-        state: Tuple[JointConfig, int, int],
-        parent: Dict[
-            Tuple[JointConfig, int, int],
-            Optional[Tuple[Tuple[JointConfig, int, int], bool]],
-        ],
-    ) -> JointPath:
-        path: JointPath = []
-        current = state
-        while True:
-            previous = parent[current]
-            if previous is None:
-                path.append(current[0])
-                break
-            previous_state, advanced_time = previous
-            if advanced_time:
-                path.append(current[0])
-            current = previous_state
-        path.reverse()
-        return path
-
-    def _reconstruct_soc_timeless_path(
-        self,
-        state: Tuple[JointConfig, int],
-        parent: Dict[
-            Tuple[JointConfig, int],
-            Optional[Tuple[Tuple[JointConfig, int], bool]],
-        ],
-    ) -> JointPath:
-        path: JointPath = []
-        current = state
-        while True:
-            previous = parent[current]
-            if previous is None:
-                path.append(current[0])
-                break
-            previous_state, advanced_time = previous
-            if advanced_time:
-                path.append(current[0])
-            current = previous_state
-        path.reverse()
-        return path
-
-    def _soc_shortest_path_no_time(
-        self,
-        m: MetaAgent,
-        q_start: JointConfig,
-        settled_mask: int,
-        deadline: Optional[float] = None,
-    ) -> Tuple[Optional[JointPath], int, int, str]:
-        """Optimal SOC suffix search in the finite (configuration, mask) graph."""
-        number_agents = len(m)
-        all_settled = (1 << number_agents) - 1
-        h_start = self._soc_heuristic(m, q_start, settled_mask)
-        if h_start >= 10**9:
-            return None, 0, 0, "fail"
-
-        start = (q_start, settled_mask)
-        counter = itertools.count()
-        open_list = [(h_start, h_start, 0, next(counter), start)]
-        best_g = {start: 0}
-        parent: Dict[
-            Tuple[JointConfig, int],
-            Optional[Tuple[Tuple[JointConfig, int], bool]],
-        ] = {start: None}
-        expansions = 0
-
-        try:
-            while open_list:
-                self._check_deadline(deadline)
-                _f, _h, g, _tie, state = heapq.heappop(open_list)
-                q, mask = state
-                if g != best_g.get(state):
-                    continue
-
-                expansions += 1
-                if mask == all_settled:
-                    path = self._reconstruct_soc_timeless_path(state, parent)
-                    return path, g, expansions, "success"
-
-                for new_mask in self._settlement_masks(m, q, mask):
-                    next_state = (q, new_mask)
-                    if g >= best_g.get(next_state, 10**18):
-                        continue
-                    best_g[next_state] = g
-                    parent[next_state] = (state, False)
-                    h = self._soc_heuristic(m, q, new_mask)
-                    heapq.heappush(
-                        open_list,
-                        (g + h, h, g, next(counter), next_state),
-                    )
-
-                step_cost = number_agents - mask.bit_count()
-                for q_next in self._joint_successors(
-                    q,
-                    forced_wait_mask=mask,
-                    deadline=deadline,
-                ):
-                    next_state = (q_next, mask)
-                    new_g = g + step_cost
-                    if new_g >= best_g.get(next_state, 10**18):
-                        continue
-                    best_g[next_state] = new_g
-                    parent[next_state] = (state, True)
-                    h = self._soc_heuristic(m, q_next, mask)
-                    heapq.heappush(
-                        open_list,
-                        (new_g + h, h, new_g, next(counter), next_state),
-                    )
-        except _SearchTimeout:
-            return None, 0, expansions, "timeout"
-
-        return None, 0, expansions, "fail"
-
     def _soc_low_level_search_uncached(
         self,
         m: MetaAgent,
         C: FrozenSet[Constraint],
         deadline: Optional[float] = None,
     ) -> Tuple[Optional[JointPath], int, str]:
-        """Optimal constrained low-level search for standard SOC."""
+        """Optimal constrained SOC search with one shared timeless phase.
+
+        Before the last relevant temporal constraint has been processed, a
+        state records ``(configuration, time, settled_mask)``. Afterwards,
+        time is replaced by ``None`` and all boundary states share the same
+        finite ``(configuration, settled_mask)`` graph. This avoids launching
+        a separate timeless suffix search from every temporal boundary state.
+        """
         q_start = self._q_start(m)
         number_agents = len(m)
         all_settled = (1 << number_agents) - 1
@@ -960,65 +852,65 @@ class CBSStar:
             if source in index.vertex.get((local_i, 0), frozenset()):
                 return None, 0, "fail"
 
-        start = (q_start, 0, 0)
         h_start = self._soc_heuristic(m, q_start, 0)
         if h_start >= 10**9:
             return None, 0, "fail"
 
+        # time=None denotes the finite timeless phase after the move leaving
+        # the last constrained timestep. The settled mask remains part of the
+        # state because standard SOC charges only agents that are not settled.
+        SOCHybridState = Tuple[JointConfig, Optional[int], int]
+        start_time: Optional[int] = 0 if index.latest_time >= 0 else None
+        start_state: SOCHybridState = (q_start, start_time, 0)
+
         counter = itertools.count()
-        open_list = [(h_start, h_start, 0, next(counter), start)]
-        best_g = {start: 0}
+        open_list = [(h_start, h_start, 0, next(counter), start_state)]
+        best_g: Dict[SOCHybridState, int] = {start_state: 0}
         parent: Dict[
-            Tuple[JointConfig, int, int],
-            Optional[Tuple[Tuple[JointConfig, int, int], bool]],
-        ] = {start: None}
-        best_path: Optional[JointPath] = None
-        best_cost = 10**18
+            SOCHybridState,
+            Optional[Tuple[SOCHybridState, bool]],
+        ] = {start_state: None}
         expansions = 0
+
+        def reconstruct(state: SOCHybridState) -> JointPath:
+            path: JointPath = []
+            current = state
+            while True:
+                previous = parent[current]
+                if previous is None:
+                    path.append(current[0])
+                    break
+                previous_state, advanced_time = previous
+                if advanced_time:
+                    path.append(current[0])
+                current = previous_state
+            path.reverse()
+            return path
 
         try:
             while open_list:
                 self._check_deadline(deadline)
-                f, _h, g, _tie, state = heapq.heappop(open_list)
+                _f, _h, g, _tie, state = heapq.heappop(open_list)
                 q, t, mask = state
+
                 if g != best_g.get(state):
                     continue
 
-                if best_path is not None and best_cost <= f:
-                    return best_path, expansions, "success"
-
                 expansions += 1
-                if mask == all_settled and self._safe_terminal_indexed(
-                    q, t, index
+
+                if mask == all_settled and (
+                    t is None or self._safe_terminal_indexed(q, t, index)
                 ):
-                    path = self._reconstruct_soc_timed_path(state, parent)
-                    return path, expansions, "success"
+                    return reconstruct(state), expansions, "success"
 
-                if index.latest_time < t:
-                    suffix, suffix_cost, suffix_expansions, status = (
-                        self._soc_shortest_path_no_time(
-                            m,
-                            q,
-                            mask,
-                            deadline,
-                        )
-                    )
-                    expansions += suffix_expansions
-                    if status == "timeout":
-                        return None, expansions, "timeout"
-                    if suffix is not None:
-                        prefix = self._reconstruct_soc_timed_path(state, parent)
-                        candidate = prefix + suffix[1:]
-                        candidate_cost = g + suffix_cost
-                        if candidate_cost < best_cost:
-                            best_path = candidate
-                            best_cost = candidate_cost
-                    continue
-
+                # Settling an agent at its goal is a zero-time, zero-cost
+                # transition. Future constraints remain enforceable because a
+                # settled agent is forced to wait in every movement successor.
                 for new_mask in self._settlement_masks(m, q, mask):
-                    next_state = (q, t, new_mask)
+                    next_state: SOCHybridState = (q, t, new_mask)
                     if g >= best_g.get(next_state, 10**18):
                         continue
+
                     best_g[next_state] = g
                     parent[next_state] = (state, False)
                     h = self._soc_heuristic(m, q, new_mask)
@@ -1028,17 +920,38 @@ class CBSStar:
                     )
 
                 step_cost = number_agents - mask.bit_count()
-                for q_next in self._joint_successors(
-                    q,
-                    constraint_index=index,
-                    time_step=t,
-                    forced_wait_mask=mask,
-                    deadline=deadline,
-                ):
-                    next_state = (q_next, t + 1, mask)
+
+                if t is None:
+                    successor_iter = self._joint_successors(
+                        q,
+                        forced_wait_mask=mask,
+                        deadline=deadline,
+                    )
+                else:
+                    successor_iter = self._joint_successors(
+                        q,
+                        constraint_index=index,
+                        time_step=t,
+                        forced_wait_mask=mask,
+                        deadline=deadline,
+                    )
+
+                for q_next in successor_iter:
+                    if t is None:
+                        next_time = None
+                    elif t >= index.latest_time:
+                        # This move still checks edge constraints at t and
+                        # vertex constraints at t+1 before time is collapsed.
+                        next_time = None
+                    else:
+                        next_time = t + 1
+
+                    next_state = (q_next, next_time, mask)
                     new_g = g + step_cost
+
                     if new_g >= best_g.get(next_state, 10**18):
                         continue
+
                     best_g[next_state] = new_g
                     parent[next_state] = (state, True)
                     h = self._soc_heuristic(m, q_next, mask)
@@ -1046,11 +959,10 @@ class CBSStar:
                         open_list,
                         (new_g + h, h, new_g, next(counter), next_state),
                     )
+
         except _SearchTimeout:
             return None, expansions, "timeout"
 
-        if best_path is not None:
-            return best_path, expansions, "success"
         return None, expansions, "fail"
 
     def shortest_path_no_time(
@@ -1120,9 +1032,10 @@ class CBSStar:
     ) -> Tuple[Optional[InternalPath], int, str]:
         """Run the direct singleton search or the generic joint search.
 
-        Singleton meta-agents use the same direct low-level A* structure as
-        optimized CBS. Joint configurations and recursive successor generation
-        are used only after agents have actually been merged.
+        Singleton meta-agents use the direct low-level A* structure. For a
+        joint meta-agent, temporal states are retained only while constraints
+        can still apply. The search then enters one shared timeless phase,
+        instead of launching a separate suffix A* from every boundary state.
         """
         if self.objective == "SOC":
             path, expansions, status = self._soc_low_level_search_uncached(
@@ -1146,33 +1059,25 @@ class CBSStar:
 
         index = self._compile_constraints(m, C)
 
-        # Reject a vertex constraint on the initial configuration immediately.
         for local_i, source in enumerate(q_start):
             if source in index.vertex.get((local_i, 0), frozenset()):
                 return None, 0, "fail"
 
+        # A state is (configuration, time).  time=None denotes the finite,
+        # timeless phase after every temporal constraint has expired.
+        HybridState = Tuple[JointConfig, Optional[int]]
+        start_time: Optional[int] = 0 if index.latest_time >= 0 else None
+        start_state: HybridState = (q_start, start_time)
+
         counter = itertools.count()
-        start_state = (q_start, 0)
-
-        # f, h, g, tie, configuration, time
-        OPEN = [
-            (h_start, h_start, 0, next(counter), q_start, 0)
-        ]
-
-        # Best-g suppression happens before insertion into OPEN.
-        best_g: Dict[Tuple[JointConfig, int], int] = {start_state: 0}
-        parent: Dict[
-            Tuple[JointConfig, int],
-            Optional[Tuple[JointConfig, int]],
-        ] = {start_state: None}
-
-        pi_best: Optional[JointPath] = None
-        c_best = 10**18
+        OPEN = [(h_start, h_start, 0, next(counter), start_state)]
+        best_g: Dict[HybridState, int] = {start_state: 0}
+        parent: Dict[HybridState, Optional[HybridState]] = {start_state: None}
         expansions = 0
 
-        def reconstruct(state: Tuple[JointConfig, int]) -> JointPath:
+        def reconstruct(state: HybridState) -> JointPath:
             path: JointPath = []
-            current: Optional[Tuple[JointConfig, int]] = state
+            current: Optional[HybridState] = state
             while current is not None:
                 path.append(current[0])
                 current = parent[current]
@@ -1182,72 +1087,59 @@ class CBSStar:
         try:
             while OPEN:
                 self._check_deadline(deadline)
-                f, _h, g, _tie, q, t = heapq.heappop(OPEN)
-                current_state = (q, t)
+                _f, _h, g, _tie, state = heapq.heappop(OPEN)
+                q, t = state
 
-                if g != best_g.get(current_state):
+                if g != best_g.get(state):
                     continue
-
-                if pi_best is not None and c_best <= f:
-                    return pi_best, expansions, "success"
 
                 expansions += 1
 
-                if q == q_goal and self._safe_terminal_indexed(q, t, index):
-                    return reconstruct(current_state), expansions, "success"
-
-                if index.latest_time < t:
-                    rho, suffix_expansions, suffix_status = (
-                        self.shortest_path_no_time(
-                            m,
-                            q,
-                            q_goal,
-                            deadline,
-                        )
-                    )
-                    expansions += suffix_expansions
-
-                    if suffix_status == "timeout":
-                        return None, expansions, "timeout"
-
-                    if rho is not None:
-                        prefix = reconstruct(current_state)
-                        pi = prefix + rho[1:]
-                        c = g + self._internal_path_cost(m, rho)
-
-                        if c < c_best:
-                            pi_best = pi
-                            c_best = c
-
-                    # Do not create unbounded time states after all relevant
-                    # temporal constraints have expired.
-                    continue
-
-                for q_next in self._joint_successors(
-                    q,
-                    constraint_index=index,
-                    time_step=t,
-                    deadline=deadline,
+                if q == q_goal and (
+                    t is None or self._safe_terminal_indexed(q, t, index)
                 ):
-                    next_state = (q_next, t + 1)
+                    return reconstruct(state), expansions, "success"
+
+                if t is None:
+                    successor_iter = self._joint_successors(
+                        q,
+                        deadline=deadline,
+                    )
+                else:
+                    successor_iter = self._joint_successors(
+                        q,
+                        constraint_index=index,
+                        time_step=t,
+                        deadline=deadline,
+                    )
+
+                for q_next in successor_iter:
+                    if t is None:
+                        next_time = None
+                    elif t >= index.latest_time:
+                        # The move from t=latest_time to t+1 still obeys edge
+                        # constraints at latest_time. Its destination is the
+                        # first timeless state.
+                        next_time = None
+                    else:
+                        next_time = t + 1
+
+                    next_state: HybridState = (q_next, next_time)
                     ng = g + self.delta(m, q, q_next)
 
                     if ng >= best_g.get(next_state, 10**18):
                         continue
 
                     best_g[next_state] = ng
-                    parent[next_state] = current_state
+                    parent[next_state] = state
                     h = self.heuristic(m, q_next)
                     heapq.heappush(
                         OPEN,
-                        (ng + h, h, ng, next(counter), q_next, t + 1),
+                        (ng + h, h, ng, next(counter), next_state),
                     )
 
         except _SearchTimeout:
             return None, expansions, "timeout"
-
-        if pi_best is not None:
-            return pi_best, expansions, "success"
 
         return None, expansions, "fail"
 

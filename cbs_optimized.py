@@ -70,7 +70,7 @@ class CTNode:
 class CBS:
     """Standard Conflict-Based Search with implementation-level optimizations.
 
-    For the sum-of-loss objective, every transition costs one except a
+    For the ``sum_of_loss`` objective, every transition costs one except a
     goal-to-goal wait, which costs zero even if the agent later leaves its goal.
     The low-level search and CT ordering both use this transition-based cost.
 
@@ -94,23 +94,30 @@ class CBS:
         graph: Dict[Vertex, List[Vertex]],
         starts: Dict[int, Vertex],
         goals: Dict[int, Vertex],
-        objective: str = "SOL",
+        objective: str = "sum_of_loss",
         max_runtime_sec: Optional[float] = None,
     ):
         if set(starts) != set(goals):
             raise ValueError("starts and goals must contain the same agents")
 
-        objective_key = objective.strip().lower().replace("-", "_")
-        if objective_key in {"sol", "sum_of_loss", "loss"}:
-            normalized_objective = "SOL"
-        elif objective_key == "soc":
-            # Backward-compatible alias for existing experiment drivers.
-            # This implementation now optimizes sum-of-loss.
-            normalized_objective = "SOL"
+        objective_key = (
+            objective.strip().lower().replace("-", "_").replace(" ", "_")
+        )
+        if objective_key in {"sum_of_loss", "sol", "loss"}:
+            normalized_objective = "sum_of_loss"
         elif objective_key == "makespan":
             normalized_objective = "makespan"
+        elif objective_key in {"soc", "sum_of_costs", "sum_of_cost"}:
+            raise ValueError(
+                "SOC/sum_of_costs is a different objective and is not "
+                "implemented by this CBS adapter; use objective="
+                "'sum_of_loss'."
+            )
         else:
-            raise ValueError(f"Unknown objective: {objective}")
+            raise ValueError(
+                "Unknown objective "
+                f"{objective!r}; expected 'sum_of_loss' or 'makespan'."
+            )
 
         self.graph = {v: list(dict.fromkeys(nbrs)) for v, nbrs in graph.items()}
         self.starts = dict(starts)
@@ -207,7 +214,7 @@ class CBS:
         if not paths:
             return 0
 
-        if self.objective == "SOL":
+        if self.objective == "sum_of_loss":
             return sum(
                 self.path_cost(agent, path)
                 for agent, path in paths.items()
@@ -789,22 +796,22 @@ class CBS:
                 "status": status,
                 "objective": (
                     "sum_of_loss"
-                    if self.objective == "SOL"
+                    if self.objective == "sum_of_loss"
                     else "makespan"
                 ),
                 "search_objective": (
                     "sum_of_loss"
-                    if self.objective == "SOL"
+                    if self.objective == "sum_of_loss"
                     else "makespan"
                 ),
                 "reported_cost_objective": (
                     "sum_of_loss"
-                    if self.objective == "SOL"
+                    if self.objective == "sum_of_loss"
                     else "makespan"
                 ),
                 "optimal_for": (
                     "sum_of_loss"
-                    if self.objective == "SOL"
+                    if self.objective == "sum_of_loss"
                     else "makespan"
                 ),
                 "ct_expansions": ct_expansions,
@@ -845,7 +852,7 @@ class CBS:
                 },
                 "final_cost": final_cost,
                 "sum_of_loss_cost": (
-                    final_cost if self.objective == "SOL" else None
+                    final_cost if self.objective == "sum_of_loss" else None
                 ),
                 "log": log,
             }
@@ -944,13 +951,26 @@ class CBS:
                         )
                     continue
 
+                old_path = node.paths[agent]
                 child_paths = dict(node.paths)
                 child_paths[agent] = new_path
+
+                # Sum-of-loss is additive across agents, so replacing one
+                # path permits an incremental CT-cost update. For makespan,
+                # the maximum may be attained by another agent, so the full
+                # solution cost is recomputed.
+                child_cost = (
+                    node.cost
+                    - self.path_cost(agent, old_path)
+                    + self.path_cost(agent, new_path)
+                    if self.objective == "sum_of_loss"
+                    else self.solution_cost(child_paths)
+                )
 
                 child = CTNode(
                     constraints=child_constraints,
                     paths=child_paths,
-                    cost=self.solution_cost(child_paths),
+                    cost=child_cost,
                 )
 
                 heapq.heappush(
