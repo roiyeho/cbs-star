@@ -1,3 +1,5 @@
+"""Basic CBS* implementation with loop-based meta-agent merging."""
+
 from __future__ import annotations
 
 from collections import deque
@@ -10,13 +12,20 @@ import time
 
 
 Vertex = Hashable
+
+# Meta-agents, partitions, and constraint sets use frozenset because they are
+# immutable search-node state and must be hashable (e.g., meta-agents are
+# themselves stored inside the partition set).
 MetaAgent = FrozenSet[int]
+
 JointConfig = Tuple[Vertex, ...]
 JointPath = List[JointConfig]
 
 
 @dataclass(frozen=True)
 class Constraint:
+    """Vertex or directed-edge constraint imposed on one agent."""
+
     kind: str          # "vertex" or "edge"
     agent: int
     time: int
@@ -25,15 +34,19 @@ class Constraint:
 
     @staticmethod
     def vertex(agent: int, v: Vertex, t: int) -> "Constraint":
+        """Create a constraint forbidding ``agent`` from vertex ``v`` at ``t``."""
         return Constraint(kind="vertex", agent=agent, time=t, u=v)
 
     @staticmethod
     def edge(agent: int, u: Vertex, v: Vertex, t: int) -> "Constraint":
+        """Create a constraint forbidding traversal ``u -> v`` starting at ``t``."""
         return Constraint(kind="edge", agent=agent, time=t, u=u, v=v)
 
 
 @dataclass(frozen=True)
 class Conflict:
+    """First detected vertex or edge-swap conflict between two agents."""
+
     kind: str          # "vertex" or "edge"
     a1: int
     a2: int
@@ -47,6 +60,8 @@ class Conflict:
 
 @dataclass
 class CTNode:
+    """Constraint-tree node containing a partition, constraints, and paths."""
+
     M: FrozenSet[MetaAgent]
     C: FrozenSet[Constraint]
     Pi: Dict[MetaAgent, JointPath]
@@ -68,9 +83,10 @@ class CBSStar:
         graph: Dict[Vertex, List[Vertex]],
         starts: Dict[int, Vertex],
         goals: Dict[int, Vertex],
-        objective: str = "SOC",
+        objective: str = "sum_of_loss",
         max_runtime_sec: Optional[float] = None,
     ):
+        """Initialize the MAPF instance and precompute goal-distance tables."""
         self.graph = {v: list(nbrs) for v, nbrs in graph.items()}
         self.starts = dict(starts)
         self.goals = dict(goals)
@@ -78,6 +94,8 @@ class CBSStar:
         self.objective = objective
         self.max_runtime_sec = max_runtime_sec
 
+        # Include vertices that appear only as neighbors so every vertex has
+        # an explicit adjacency-list entry.
         self.vertices = set(self.graph.keys())
         for neighbors in self.graph.values():
             self.vertices.update(neighbors)
@@ -85,17 +103,20 @@ class CBSStar:
         for v in self.vertices:
             self.graph.setdefault(v, [])
 
+        # Reverse-graph BFS provides exact single-agent distances to each goal,
+        # which are used as admissible low-level heuristics.
         self.reverse_graph = self._build_reverse_graph()
         self.dist_to_goal = {
             a: self._compute_distances_to_goal(self.goals[a])
             for a in self.agents
         }
-        self._timed_out = False
 
     def timed_out(self, deadline: Optional[float]) -> bool:
+        """Return whether the optional absolute performance-counter deadline passed."""
         return deadline is not None and time.perf_counter() >= deadline
 
     def _build_reverse_graph(self) -> Dict[Vertex, List[Vertex]]:
+        """Build the reverse adjacency list used by backward BFS."""
         reverse = {v: [] for v in self.vertices}
 
         for u, nbrs in self.graph.items():
@@ -123,15 +144,19 @@ class CBSStar:
         return dist
 
     def _agents_of(self, m: MetaAgent) -> Tuple[int, ...]:
+        """Return the stable agent ordering used in joint configurations."""
         return tuple(sorted(m))
 
     def _q_start(self, m: MetaAgent) -> JointConfig:
+        """Return the joint start configuration of meta-agent ``m``."""
         return tuple(self.starts[a] for a in self._agents_of(m))
 
     def _q_goal(self, m: MetaAgent) -> JointConfig:
+        """Return the joint goal configuration of meta-agent ``m``."""
         return tuple(self.goals[a] for a in self._agents_of(m))
 
     def _loc_meta(self, path: JointPath, t: int) -> JointConfig:
+        """Return a meta-agent configuration, extending its path by waiting."""
         return path[t] if t < len(path) else path[-1]
 
     def _loc_agent(
@@ -141,6 +166,7 @@ class CBSStar:
         a: int,
         t: int,
     ) -> Vertex:
+        """Return agent ``a``'s location at time ``t`` in path set ``Pi``."""
         for m in M:
             if a in m:
                 idx = self._agents_of(m).index(a)
@@ -149,33 +175,40 @@ class CBSStar:
         raise KeyError(a)
 
     def _max_final_time(self, Pi: Dict[MetaAgent, JointPath]) -> int:
+        """Return the latest explicit final timestep among all paths."""
         return max((len(p) - 1 for p in Pi.values()), default=0)
 
     def delta(self, m: MetaAgent, q: JointConfig, q_next: JointConfig) -> int:
+        """Return the objective-dependent cost of one joint transition."""
         if self.objective == "makespan":
             return 1
 
-        if self.objective != "SOC":
+        if self.objective != "sum_of_loss":
             raise ValueError(f"Unknown objective: {self.objective}")
 
         q_goal = self._q_goal(m)
 
+        # Under sum of loss, an agent contributes no further cost only
+        # while it stays at its goal; leaving the goal is charged like
+        # any other transition.
         return sum(
             0 if q[i] == q_goal[i] and q_next[i] == q_goal[i] else 1
             for i in range(len(q))
         )
 
     def path_cost(self, m: MetaAgent, path: JointPath) -> int:
+        """Return the accumulated transition cost of one joint path."""
         return sum(
             self.delta(m, path[i], path[i + 1])
             for i in range(len(path) - 1)
         )
 
     def solution_cost(self, Pi: Dict[MetaAgent, JointPath]) -> int:
+        """Return the cost of a complete set of meta-agent paths."""
         if not Pi:
             return 0
-        
-        if self.objective == "SOC":
+
+        if self.objective == "sum_of_loss":
             return sum(self.path_cost(m, p) for m, p in Pi.items())
 
         if self.objective == "makespan":
@@ -184,9 +217,14 @@ class CBSStar:
         raise ValueError(f"Unknown objective: {self.objective}")
 
     def heuristic(self, m: MetaAgent, q: JointConfig) -> int:
+        """Estimate remaining cost from exact independent-agent distances."""
         agents = self._agents_of(m)
 
-        if self.objective == "SOC":
+        # Ignoring interactions among members of the meta-agent preserves
+        # admissibility: sum distances for sum of loss and maximum
+        # distance for makespan.
+
+        if self.objective == "sum_of_loss":
             return sum(
                 self.dist_to_goal[a].get(q[i], 10**9)
                 for i, a in enumerate(agents)
@@ -201,7 +239,11 @@ class CBSStar:
         raise ValueError(f"Unknown objective: {self.objective}")
 
     def successors(self, q: JointConfig):
+        """Yield all synchronous joint moves, including wait actions."""
         choices = [[v] + list(self.graph.get(v, [])) for v in q]
+
+        # The Cartesian product may contain internally colliding moves; callers
+        # filter them with ``has_internal_conflict``.
 
         for q_next in itertools.product(*choices):
             yield tuple(q_next)
@@ -211,6 +253,7 @@ class CBSStar:
         q: JointConfig,
         q_next: JointConfig,
     ) -> bool:
+        """Return whether a joint transition contains a vertex or swap conflict."""
         # Vertex conflict inside the meta-agent.
         if len(set(q_next)) < len(q_next):
             return True
@@ -232,6 +275,7 @@ class CBSStar:
         t: int,
         C: FrozenSet[Constraint],
     ) -> bool:
+        """Return whether transition ``q -> q_next`` violates any constraint."""
         agents = self._agents_of(m)
         agent_to_idx = {a: i for i, a in enumerate(agents)}
 
@@ -296,6 +340,7 @@ class CBSStar:
         t: int,
         C: FrozenSet[Constraint],
     ) -> bool:
+        """Return whether a constraint can still affect ``m`` at or after ``t``."""
         return any(c.agent in m and c.time >= t for c in C)
 
     def shortest_path_no_time(
@@ -402,6 +447,7 @@ class CBSStar:
         expansions = 0
 
         def reconstruct(nid: int) -> JointPath:
+            """Reconstruct the time-expanded prefix ending at node ``nid``."""
             path = []
 
             while nid is not None:
@@ -420,6 +466,8 @@ class CBSStar:
             q, t = state[nid]
             g = gval[nid]
 
+            # OPEN is ordered by a lower bound. Once the best complete path
+            # is no more expensive than that bound, it is optimal.
             if pi_best is not None and c_best <= f:
                 return pi_best, expansions, "success"
 
@@ -432,6 +480,8 @@ class CBSStar:
             if q == q_goal and self.safe_terminal(m, q, t, C):
                 return reconstruct(nid), expansions, "success"
 
+            # After the final relevant constraint, absolute time no longer
+            # matters. Solve the remaining suffix in the smaller timeless graph.
             if not self.has_future_constraint(m, t, C):
                 rho, suffix_expansions, suffix_status = self.shortest_path_no_time(
                     m,
@@ -486,6 +536,7 @@ class CBSStar:
         Pi: Dict[MetaAgent, JointPath],
         M: FrozenSet[MetaAgent],
     ) -> Optional[Conflict]:
+        """Return the earliest vertex or edge-swap conflict in ``Pi``."""
         T = self._max_final_time(Pi)
 
         for t in range(T + 1):
@@ -536,6 +587,7 @@ class CBSStar:
         chi: Conflict,
         a: int,
     ) -> Constraint:
+        """Create the branch constraint for agent ``a`` from conflict ``chi``."""
         if chi.kind == "vertex":
             return Constraint.vertex(a, chi.vertex, chi.time)
 
@@ -590,16 +642,20 @@ class CBSStar:
         M: FrozenSet[MetaAgent],
         m_new: MetaAgent,
     ) -> FrozenSet[MetaAgent]:
+        """Return meta-agents participating in a nonterminal repeated configuration."""
         T = self._max_final_time(Pi)
         terminal_prefix = self._terminal_waiting_prefix(Pi, M, T)
 
+        # Only repetitions involving m_new can have been introduced by the
+        # latest replan, so anchoring the scan on it avoids irrelevant loops.
         for t1 in range(T):
             for t2 in range(t1 + 1, T + 1):
                 # The loop must involve the newly replanned meta-agent
                 if self._loc_meta(Pi[m_new], t1) != self._loc_meta(Pi[m_new], t2):
                     continue
 
-                # Include all meta-agents whose joint locations repeat
+                # A merge must include every meta-agent whose own joint
+                # configuration repeats at the same pair of timesteps.
                 S = {m_new}
 
                 for m in M:
@@ -691,8 +747,8 @@ class CBSStar:
             m: MetaAgent,
             C: FrozenSet[Constraint],
             phase: str,
-        ) -> Tuple[Optional[JointPath], int, str]:
-            """Run and instrument one low-level search."""
+        ) -> Tuple[Optional[JointPath], str]:
+            """Run one low-level search and record its phase-specific work."""
             nonlocal low_level_calls
             nonlocal low_level_expansions
             nonlocal low_level_time_sec
@@ -729,7 +785,7 @@ class CBSStar:
             else:
                 raise ValueError(f"Unknown low-level phase: {phase}")
 
-            return path, expansions, status
+            return path, status
 
         def make_info(status: str) -> Dict[str, object]:
             """Build one consistent statistics dictionary for every exit."""
@@ -763,12 +819,15 @@ class CBSStar:
                 "log": log,
             }
 
-        # Root node: plan each singleton meta-agent independently.
-        for m in root_M:
+        # Root node: plan each singleton meta-agent independently. Iterate in
+        # agent-ID order so root planning and its statistics are reproducible.
+        for a in self.agents:
+            m = frozenset([a])
+
             if self.timed_out(deadline):
                 return None, make_info("timeout")
 
-            path, _expansions, status = run_low_level(m, root_C, "root")
+            path, status = run_low_level(m, root_C, "root")
 
             if status == "timeout":
                 return None, make_info("timeout")
@@ -804,7 +863,9 @@ class CBSStar:
                     f"cost={N.cost}, M={[sorted(m) for m in N.M]}, |C|={len(N.C)}"
                 )
 
-            # Loop detection and merging.
+            # Loop detection has priority over ordinary conflict splitting.
+            # Replanning the merged group removes the repeated global behavior
+            # that could otherwise produce an infinite CBS branch.
             if N.m_new is not None:
                 S = self.detect_joint_loop(N.Pi, N.M, N.m_new)
             else:
@@ -816,13 +877,7 @@ class CBSStar:
                 merge_sizes.append(len(merged))
                 max_meta_agent_size = max(max_meta_agent_size, len(merged))
 
-                new_M = frozenset((N.M - S) | {merged})
-                new_Pi = dict(N.Pi)
-
-                for m in S:
-                    new_Pi.pop(m, None)
-
-                new_path, _expansions, status = run_low_level(
+                new_path, status = run_low_level(
                     merged,
                     N.C,
                     "merge",
@@ -840,6 +895,11 @@ class CBSStar:
 
                 if new_path is not None:
                     merge_replan_successes += 1
+
+                    # Replace the participating partition blocks with their
+                    # union; unaffected meta-agents retain their current paths.
+                    new_M = frozenset((N.M - S) | {merged})
+                    new_Pi = {m: path for m, path in N.Pi.items() if m not in S}
                     new_Pi[merged] = new_path
 
                     child = CTNode(
@@ -873,8 +933,11 @@ class CBSStar:
                         info["optimal"] = True
                         return None, info
 
-                    unconstrained_path, _expansions, certificate_status = (
-                        run_low_level(merged, frozenset(),  "merge")
+                    # Remove all CBS constraints to distinguish a branch-local
+                    # dead end from a certificate that the MAPF instance itself
+                    # is infeasible for this merged group.
+                    unconstrained_path, certificate_status = (
+                        run_low_level(merged, frozenset(), "merge")
                     )
 
                     if certificate_status == "timeout":
@@ -907,6 +970,8 @@ class CBSStar:
             if verbose:
                 log.append(f"  conflict: {chi}")
 
+            # Standard CBS branching: forbid the conflict for each involved
+            # agent in a separate child and replan only its current meta-agent.
             for a in (chi.a1, chi.a2):
                 if self.timed_out(deadline):
                     return None, make_info("timeout")
@@ -917,13 +982,10 @@ class CBSStar:
                     continue
 
                 child_C = frozenset(set(N.C) | {c})
-                child_M = N.M
                 child_Pi = dict(N.Pi)
 
-                m_a = next(m for m in child_M if a in m)
-                child_Pi.pop(m_a, None)
-
-                new_path, _expansions, status = run_low_level(
+                m_a = next(m for m in N.M if a in m)
+                new_path, status = run_low_level(
                     m_a,
                     child_C,
                     "conflict",
@@ -944,7 +1006,7 @@ class CBSStar:
                 child_Pi[m_a] = new_path
 
                 child = CTNode(
-                    M=child_M,
+                    M=N.M,
                     C=child_C,
                     Pi=child_Pi,
                     cost=self.solution_cost(child_Pi),

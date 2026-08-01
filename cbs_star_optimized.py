@@ -1,22 +1,31 @@
+"""Optimized CBS* implementation with loop-based meta-agent merging."""
+
 from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass
-from typing import Dict, FrozenSet, Hashable, Iterator, List, Optional, Sequence, Set, Tuple, Union
+from typing import Dict, FrozenSet, Hashable, Iterator, List, Optional, Set, Tuple, Union
 
 import heapq
 import itertools
 import time
 
 Vertex = Hashable
+
+# Meta-agents, partitions, and constraint sets use frozenset because they are
+# immutable search-node state and must be hashable (e.g., meta-agents are
+# themselves stored inside the partition set and used in cache keys).
 MetaAgent = FrozenSet[int]
+
 JointConfig = Tuple[Vertex, ...]
 SinglePath = List[Vertex]
 JointPath = List[JointConfig]
 InternalPath = Union[SinglePath, JointPath]
 
+
 class _SearchTimeout(Exception):
     """Raised internally when a deadline expires during successor generation."""
+
 
 @dataclass(frozen=True)
 class _ConstraintIndex:
@@ -26,12 +35,14 @@ class _ConstraintIndex:
     vertex: Dict[Tuple[int, int], FrozenSet[Vertex]]
     edge: Dict[Tuple[int, int], FrozenSet[Tuple[Vertex, Vertex]]]
 
+
 @dataclass(frozen=True)
 class _CachedLowLevelResult:
     """Immutable cached low-level result; timeout results are never cached."""
 
     path: Optional[Tuple[object, ...]]
     status: str
+
 
 @dataclass(frozen=True)
 class _LoopPathSummary:
@@ -41,8 +52,10 @@ class _LoopPathSummary:
     best_start: Tuple[int, ...]
     best_end: Tuple[int, ...]
 
+
 @dataclass(frozen=True)
 class Constraint:
+    """Vertex or directed-edge constraint imposed on one agent."""
     kind: str          # "vertex" or "edge"
     agent: int
     time: int
@@ -51,14 +64,18 @@ class Constraint:
 
     @staticmethod
     def vertex(agent: int, v: Vertex, t: int) -> "Constraint":
+        """Create a constraint forbidding ``agent`` from vertex ``v`` at ``t``."""
         return Constraint(kind="vertex", agent=agent, time=t, u=v)
 
     @staticmethod
     def edge(agent: int, u: Vertex, v: Vertex, t: int) -> "Constraint":
+        """Create a constraint forbidding traversal ``u -> v`` starting at ``t``."""
         return Constraint(kind="edge", agent=agent, time=t, u=u, v=v)
+
 
 @dataclass(frozen=True)
 class Conflict:
+    """First detected vertex or edge-swap conflict between two agents."""
     kind: str          # "vertex" or "edge"
     a1: int
     a2: int
@@ -69,22 +86,30 @@ class Conflict:
     u2: Optional[Vertex] = None
     v2: Optional[Vertex] = None
 
+
 @dataclass
 class CTNode:
+    """Constraint-tree node containing a partition, constraints, and paths."""
     M: FrozenSet[MetaAgent]
     C: FrozenSet[Constraint]
     Pi: Dict[MetaAgent, InternalPath]
     cost: int
     m_new: Optional[MetaAgent] = None
 
+
 class CBSStar:
-    """
-    Complete CBS with loop-based meta-agent merging.
+    """Complete CBS with loop-based meta-agent merging.
 
     The algorithm extends CBS by detecting repeated joint configurations
     involving the most recently replanned meta-agent. A detected loop triggers
     the permanent merge and joint replanning of all meta-agents involved in the
     repeated joint configuration.
+
+    The optimized implementation retains raw vertex paths for singleton
+    meta-agents and switches to joint configurations only after a merge. It
+    also compiles constraints, caches low-level results, suppresses dominated
+    OPEN entries, uses finite timeless suffix searches, detects conflicts in
+    O(Tn), and caches summaries used by the loop detector.
     """
 
     def __init__(
@@ -95,11 +120,13 @@ class CBSStar:
         objective: str = "sum_of_loss",
         max_runtime_sec: Optional[float] = None,
     ):
+        """Initialize the MAPF instance and precompute goal-distance tables."""
         self.graph = {v: list(nbrs) for v, nbrs in graph.items()}
         self.starts = dict(starts)
         self.goals = dict(goals)
         self.agents = tuple(sorted(starts.keys()))
-        self._singleton_meta = {a: frozenset({a}) for a in self.agents}
+        # Normalize harmless spelling variants at the API boundary while
+        # preserving the distinction between standard SOC and sum of loss.
         objective_key = (
             objective.strip().lower().replace("-", "_").replace(" ", "_")
         )
@@ -116,6 +143,8 @@ class CBSStar:
         self.objective = aliases[objective_key]
         self.max_runtime_sec = max_runtime_sec
 
+        # Include vertices that appear only as neighbors so every vertex has
+        # an explicit adjacency-list entry.
         self.vertices = set(self.graph.keys())
         for neighbors in self.graph.values():
             self.vertices.update(neighbors)
@@ -123,6 +152,8 @@ class CBSStar:
         for v in self.vertices:
             self.graph.setdefault(v, [])
 
+        # Reverse-graph BFS provides exact single-agent distances to each goal,
+        # which are used as admissible low-level heuristics.
         self.reverse_graph = self._build_reverse_graph()
         self.dist_to_goal = {
             a: self._compute_distances_to_goal(self.goals[a])
@@ -150,9 +181,11 @@ class CBSStar:
         ] = {}
 
     def timed_out(self, deadline: Optional[float]) -> bool:
+        """Return whether the optional absolute performance-counter deadline passed."""
         return deadline is not None and time.perf_counter() >= deadline
 
     def _build_reverse_graph(self) -> Dict[Vertex, List[Vertex]]:
+        """Build the reverse adjacency list used by backward BFS."""
         reverse = {v: [] for v in self.vertices}
 
         for u, nbrs in self.graph.items():
@@ -180,6 +213,7 @@ class CBSStar:
         return dist
 
     def _agents_of(self, m: MetaAgent) -> Tuple[int, ...]:
+        """Return the cached stable agent ordering of meta-agent ``m``."""
         cached = self._agents_tuple_cache.get(m)
         if cached is None:
             cached = tuple(sorted(m))
@@ -187,21 +221,26 @@ class CBSStar:
         return cached
 
     def _q_start(self, m: MetaAgent) -> JointConfig:
+        """Return the joint start configuration of meta-agent ``m``."""
         return tuple(self.starts[a] for a in self._agents_of(m))
 
     def _q_goal(self, m: MetaAgent) -> JointConfig:
+        """Return the joint goal configuration of meta-agent ``m``."""
         return tuple(self.goals[a] for a in self._agents_of(m))
 
     @staticmethod
     def _loc_internal(path: InternalPath, t: int) -> Hashable:
+        """Return the path location at ``t``, extending the final location forever."""
         return path[t] if t < len(path) else path[-1]
 
     def _internal_goal(self, m: MetaAgent) -> Hashable:
+        """Return the goal in the internal singleton or joint representation."""
         if len(m) == 1:
             return self.goals[next(iter(m))]
         return self._q_goal(m)
 
     def _max_final_time(self, Pi: Dict[MetaAgent, InternalPath]) -> int:
+        """Return the latest explicit final time among the current paths."""
         return max((len(path) - 1 for path in Pi.values()), default=0)
 
     def delta(self, m: MetaAgent, q: JointConfig, q_next: JointConfig) -> int:
@@ -271,7 +310,11 @@ class CBSStar:
         m: MetaAgent,
         path: InternalPath,
     ) -> int:
-        """Return path cost for the hybrid internal representation."""
+        """Return path cost for the hybrid internal representation.
+
+        Singleton paths store vertices directly to avoid one-element tuples;
+        merged paths store joint configurations in deterministic agent order.
+        """
         if len(m) == 1:
             agent = next(iter(m))
             goal = self.goals[agent]
@@ -316,6 +359,7 @@ class CBSStar:
         self,
         Pi: Dict[MetaAgent, InternalPath],
     ) -> int:
+        """Return the objective value of the hybrid internal path set."""
         if not Pi:
             return 0
 
@@ -335,6 +379,7 @@ class CBSStar:
         m: MetaAgent,
         path: InternalPath,
     ) -> JointPath:
+        """Convert an internal singleton or joint path to public joint format."""
         if len(m) == 1:
             return [(vertex,) for vertex in path]
         return list(path)
@@ -343,9 +388,11 @@ class CBSStar:
         self,
         Pi: Dict[MetaAgent, InternalPath],
     ) -> Dict[MetaAgent, JointPath]:
+        """Convert every internal path to the public joint-path representation."""
         return {m: self._export_path(m, path) for m, path in Pi.items()}
 
     def heuristic(self, m: MetaAgent, q: JointConfig) -> int:
+        """Estimate remaining cost from exact independent-agent distances."""
         agents = self._agents_of(m)
 
         if self.objective in {"SOC", "sum_of_loss"}:
@@ -368,6 +415,7 @@ class CBSStar:
         q: JointConfig,
         settled_mask: int,
     ) -> int:
+        """Estimate remaining SOC for agents not yet marked as settled."""
         agents = self._agents_of(m)
         return sum(
             self.dist_to_goal[a].get(q[i], 10**9)
@@ -381,13 +429,19 @@ class CBSStar:
         q: JointConfig,
         settled_mask: int,
     ) -> Iterator[int]:
-        """Yield masks obtained by settling agents currently at their goals."""
+        """Yield zero-time updates that settle agents currently at their goals.
+
+        A settled agent is forced to wait at its goal forever. Enumerating
+        nonempty subsets lets SOC choose which currently eligible agents become
+        permanent goal occupants before the next time-advancing move.
+        """
         q_goal = self._q_goal(m)
         settleable = 0
         for i, vertex in enumerate(q):
             if vertex == q_goal[i] and not (settled_mask >> i) & 1:
                 settleable |= 1 << i
 
+        # Enumerate every nonempty subset of the settleable bits.
         subset = settleable
         while subset:
             yield settled_mask | subset
@@ -405,6 +459,7 @@ class CBSStar:
         self,
         Pi: Dict[MetaAgent, InternalPath],
     ) -> Dict[int, Tuple[InternalPath, int, bool]]:
+        """Build constant-time per-agent views into singleton and joint paths."""
         views: Dict[int, Tuple[InternalPath, int, bool]] = {}
         for meta_agent, path in Pi.items():
             agents = self._agents_of(meta_agent)
@@ -420,6 +475,7 @@ class CBSStar:
         view: Tuple[InternalPath, int, bool],
         t: int,
     ) -> Vertex:
+        """Return one agent location through its precomputed internal-path view."""
         path, local_i, singleton = view
         item = path[t] if t < len(path) else path[-1]
         return item if singleton else item[local_i]
@@ -471,6 +527,7 @@ class CBSStar:
         )
 
     def _check_deadline(self, deadline: Optional[float]) -> None:
+        """Raise ``_SearchTimeout`` when the absolute deadline has passed."""
         if self.timed_out(deadline):
             raise _SearchTimeout
 
@@ -504,6 +561,7 @@ class CBSStar:
         operations = 0
 
         def checkpoint() -> None:
+            """Periodically check the deadline during recursive generation."""
             nonlocal operations
             operations += 1
             # Checking periodically avoids a costly clock call for every tiny
@@ -512,6 +570,7 @@ class CBSStar:
                 self._check_deadline(deadline)
 
         def backtrack(local_i: int) -> Iterator[JointConfig]:
+            """Assign one agent move and recursively complete the joint move."""
             checkpoint()
 
             if local_i == number_agents:
@@ -583,6 +642,7 @@ class CBSStar:
     ) -> bool:
         # CBS edge constraints represent non-wait traversals, so only future
         # vertex constraints can invalidate waiting forever at q.
+        """Return whether waiting forever at ``q`` violates no future constraint."""
         for (local_i, constrained_time), vertices in index.vertex.items():
             if constrained_time >= t and q[local_i] in vertices:
                 return False
@@ -696,6 +756,7 @@ class CBSStar:
         expansions = 0
 
         def reconstruct(state: Tuple[Vertex, int]) -> SinglePath:
+            """Reconstruct a timed singleton path from parent pointers."""
             vertex_path: SinglePath = []
             current: Optional[Tuple[Vertex, int]] = state
             while current is not None:
@@ -817,6 +878,7 @@ class CBSStar:
             Optional[Tuple[Tuple[JointConfig, int, int], bool]],
         ],
     ) -> JointPath:
+        """Reconstruct an SOC path while omitting zero-time settlement updates."""
         path: JointPath = []
         current = state
         while True:
@@ -839,6 +901,7 @@ class CBSStar:
             Optional[Tuple[Tuple[JointConfig, int], bool]],
         ],
     ) -> JointPath:
+        """Reconstruct a timeless SOC suffix without settlement duplicates."""
         path: JointPath = []
         current = state
         while True:
@@ -1151,6 +1214,7 @@ class CBSStar:
         expansions = 0
 
         def reconstruct(state: Tuple[JointConfig, int]) -> JointPath:
+            """Reconstruct a timed joint path from parent pointers."""
             path: JointPath = []
             current: Optional[Tuple[JointConfig, int]] = state
             while current is not None:
@@ -1283,7 +1347,12 @@ class CBSStar:
         self,
         Pi: Dict[MetaAgent, InternalPath],
     ) -> Optional[Conflict]:
-        """Return the first conflict using raw paths for singleton agents."""
+        """Return the earliest vertex or edge-swap conflict in ``Pi``.
+
+        Per timestep, hash maps index occupied vertices and directed moves, so
+        conflict detection takes O(Tn) rather than comparing every agent pair.
+        Singleton paths are accessed directly; merged paths use local indices.
+        """
         views = self._agent_path_views(Pi)
         final_time = max(
             (len(path) - 1 for path, _index, _singleton in views.values()),
@@ -1369,6 +1438,7 @@ class CBSStar:
         chi: Conflict,
         a: int,
     ) -> Constraint:
+        """Create the branch constraint for agent ``a`` from conflict ``chi``."""
         if chi.kind == "vertex":
             return Constraint.vertex(a, chi.vertex, chi.time)
 
@@ -1387,7 +1457,12 @@ class CBSStar:
         goal: Hashable,
         horizon: int,
     ) -> _LoopPathSummary:
-        """Return cached repeat-query data for ``path`` through ``horizon``."""
+        """Return cached repeat-query data for ``path`` through ``horizon``.
+
+        ``best_start[t]`` and ``best_end[t]`` identify the earliest-ending
+        nonterminal repeat whose first occurrence is at or after ``t``. This
+        supports constant-time interval queries during optimized loop detection.
+        """
         path_key = tuple(path)
         key = (path_key, goal, horizon)
         cached = self._loop_summary_cache.get(key)
@@ -1465,6 +1540,7 @@ class CBSStar:
         t1: int,
         t2: int,
     ) -> FrozenSet[MetaAgent]:
+        """Return all meta-agents whose locations repeat at ``t1`` and ``t2``."""
         return frozenset(
             m
             for m in M
@@ -1664,8 +1740,8 @@ class CBSStar:
             m: MetaAgent,
             C: FrozenSet[Constraint],
             phase: str,
-        ) -> Tuple[Optional[InternalPath], int, str]:
-            """Run and instrument one low-level search."""
+        ) -> Tuple[Optional[InternalPath], str]:
+            """Run one low-level search and update phase-specific statistics."""
             nonlocal low_level_calls
             nonlocal low_level_expansions
             nonlocal low_level_time_sec
@@ -1721,7 +1797,7 @@ class CBSStar:
             else:
                 raise ValueError(f"Unknown low-level phase: {phase}")
 
-            return path, expansions, status
+            return path, status
 
         def make_info(status: str) -> Dict[str, object]:
             """Build one consistent statistics dictionary for every exit."""
@@ -1769,12 +1845,13 @@ class CBSStar:
                 "log": log,
             }
 
-        # Root node: plan each singleton meta-agent independently.
-        for m in root_M:
+        # Root node: plan singleton meta-agents in deterministic agent order.
+        for agent in self.agents:
             if self.timed_out(deadline):
                 return None, make_info("timeout")
 
-            path, _expansions, status = run_low_level(m, root_C, "root")
+            m = frozenset({agent})
+            path, status = run_low_level(m, root_C, "root")
 
             if status == "timeout":
                 return None, make_info("timeout")
@@ -1837,22 +1914,22 @@ class CBSStar:
                 S = frozenset()
 
             if S:
-                merge_group = S
-                merged = frozenset().union(*merge_group)
+                merged = frozenset().union(*S)
                 merges += 1
                 merge_sizes.append(len(merged))
                 max_meta_agent_size = max(max_meta_agent_size, len(merged))
 
-                new_M = frozenset((N.M - merge_group) | {merged})
-                new_Pi = dict(N.Pi)
+                # Additive objectives permit an incremental CT-cost update:
+                # remove the old paths of the merged group, then add the new
+                # joint path if replanning succeeds.
                 removed_cost = 0
+                if self.objective in {"SOC", "sum_of_loss"}:
+                    removed_cost = sum(
+                        self._internal_path_cost(m, N.Pi[m])
+                        for m in S
+                    )
 
-                for m in merge_group:
-                    if self.objective in {"SOC", "sum_of_loss"}:
-                        removed_cost += self._internal_path_cost(m, N.Pi[m])
-                    new_Pi.pop(m, None)
-
-                new_path, _expansions, status = run_low_level(
+                new_path, status = run_low_level(
                     merged,
                     N.C,
                     "merge",
@@ -1870,6 +1947,15 @@ class CBSStar:
 
                 if new_path is not None:
                     merge_replan_successes += 1
+
+                    # Construct the child partition and path set only after the
+                    # merged low-level search succeeds.
+                    new_M = (N.M - S) | {merged}
+                    new_Pi = {
+                        m: path
+                        for m, path in N.Pi.items()
+                        if m not in S
+                    }
                     new_Pi[merged] = new_path
 
                     child_cost = (
@@ -1895,8 +1981,9 @@ class CBSStar:
                     # A constrained merge failure prunes only this CT branch.
                     # If the same merged meta-agent is infeasible without CBS
                     # constraints, the complete instance is unsolvable.
-                    relevant_constraints = frozenset(
-                        c for c in N.C if c.agent in merged
+                    relevant_constraints = self._relevant_constraints(
+                        merged,
+                        N.C,
                     )
 
                     if not relevant_constraints:
@@ -1910,8 +1997,12 @@ class CBSStar:
                         info["optimal"] = True
                         return None, info
 
-                    unconstrained_path, _expansions, certificate_status = (
-                        run_low_level(merged, frozenset(), "merge")
+                    # Retry without CBS constraints to distinguish a dead CT
+                    # branch from a globally infeasible merged subproblem.
+                    unconstrained_path, certificate_status = run_low_level(
+                        merged,
+                        frozenset(),
+                        "merge",
                     )
 
                     if certificate_status == "timeout":
@@ -1945,15 +2036,13 @@ class CBSStar:
                 if c in N.C:
                     continue
 
-                child_C = frozenset(set(N.C) | {c})
-                child_M = N.M
+                child_C = N.C | {c}
                 child_Pi = dict(N.Pi)
 
-                m_a = next(m for m in child_M if a in m)
+                m_a = next(m for m in N.M if a in m)
                 old_path = N.Pi[m_a]
-                child_Pi.pop(m_a, None)
 
-                new_path, _expansions, status = run_low_level(
+                new_path, status = run_low_level(
                     m_a,
                     child_C,
                     "conflict",
@@ -1981,7 +2070,7 @@ class CBSStar:
                     else self._internal_solution_cost(child_Pi)
                 )
                 child = CTNode(
-                    M=child_M,
+                    M=N.M,
                     C=child_C,
                     Pi=child_Pi,
                     cost=child_cost,

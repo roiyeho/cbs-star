@@ -10,6 +10,9 @@ import time
 
 
 Vertex = Hashable
+
+# Constraint sets use frozenset because they are immutable search-node state
+# and must be hashable for use in low-level cache keys.
 Path = Tuple[Vertex, ...]
 
 
@@ -32,23 +35,29 @@ class _CachedLowLevelResult:
 
 @dataclass(frozen=True)
 class Constraint:
+    """Vertex or directed-edge constraint imposed on one agent."""
+
     kind: str          # "vertex" or "edge"
     agent: int
     time: int
-    u: Vertex
-    v: Optional[Vertex] = None
+    u: Vertex          # vertex for vertex constraints; source for edge constraints
+    v: Optional[Vertex] = None  # target for edge constraints
 
     @staticmethod
     def vertex(agent: int, v: Vertex, t: int) -> "Constraint":
+        """Create a constraint forbidding ``agent`` from vertex ``v`` at ``t``."""
         return Constraint(kind="vertex", agent=agent, time=t, u=v)
 
     @staticmethod
     def edge(agent: int, u: Vertex, v: Vertex, t: int) -> "Constraint":
+        """Create a constraint forbidding traversal ``u -> v`` starting at ``t``."""
         return Constraint(kind="edge", agent=agent, time=t, u=u, v=v)
 
 
 @dataclass(frozen=True)
 class Conflict:
+    """First detected vertex or edge-swap conflict between two agents."""
+
     kind: str          # "vertex" or "edge"
     a1: int
     a2: int
@@ -62,6 +71,8 @@ class Conflict:
 
 @dataclass
 class CTNode:
+    """Constraint-tree node containing constraints and single-agent paths."""
+
     constraints: FrozenSet[Constraint]
     paths: Dict[int, Path]
     cost: int
@@ -97,9 +108,13 @@ class CBS:
         objective: str = "sum_of_loss",
         max_runtime_sec: Optional[float] = None,
     ):
+        """Initialize the MAPF instance and precompute goal-distance tables."""
         if set(starts) != set(goals):
             raise ValueError("starts and goals must contain the same agents")
 
+        # Normalize harmless spelling variants at the API boundary, while
+        # rejecting SOC because it is not the transition-based objective used
+        # by this implementation.
         objective_key = (
             objective.strip().lower().replace("-", "_").replace(" ", "_")
         )
@@ -119,7 +134,12 @@ class CBS:
                 f"{objective!r}; expected 'sum_of_loss' or 'makespan'."
             )
 
-        self.graph = {v: list(dict.fromkeys(nbrs)) for v, nbrs in graph.items()}
+        # Copy the graph and remove duplicate outgoing edges without changing
+        # their original order, which keeps tie-breaking deterministic.
+        self.graph = {
+            vertex: list(dict.fromkeys(neighbors))
+            for vertex, neighbors in graph.items()
+        }
         self.starts = dict(starts)
         self.goals = dict(goals)
         self.objective = normalized_objective
@@ -156,9 +176,11 @@ class CBS:
 
     @staticmethod
     def timed_out(deadline: Optional[float]) -> bool:
+        """Return whether the optional absolute performance-counter deadline passed."""
         return deadline is not None and time.perf_counter() >= deadline
 
     def _build_reverse_graph(self) -> Dict[Vertex, List[Vertex]]:
+        """Build the reverse adjacency list used by backward BFS."""
         reverse = {vertex: [] for vertex in self.vertices}
 
         for source, neighbors in self.graph.items():
@@ -168,6 +190,7 @@ class CBS:
         return reverse
 
     def _compute_distances_to_goal(self, goal: Vertex) -> Dict[Vertex, int]:
+        """Compute shortest-path distances by running BFS backward from ``goal``."""
         dist = {goal: 0}
         queue = deque([goal])
 
@@ -182,6 +205,7 @@ class CBS:
         return dist
 
     def heuristic(self, agent: int, vertex: Vertex) -> int:
+        """Return the exact obstacle-only distance from ``vertex`` to the goal."""
         return self.dist_to_goal[agent].get(vertex, 10**9)
 
     def transition_cost(
@@ -202,6 +226,7 @@ class CBS:
         return 0 if source == goal and target == goal else 1
 
     def path_cost(self, agent: int, path: Path) -> int:
+        """Return the accumulated transition cost of one single-agent path."""
         if self.objective == "makespan":
             return len(path) - 1
 
@@ -211,6 +236,7 @@ class CBS:
         )
 
     def solution_cost(self, paths: Dict[int, Path]) -> int:
+        """Return the objective value of a complete set of agent paths."""
         if not paths:
             return 0
 
@@ -227,6 +253,7 @@ class CBS:
 
     @staticmethod
     def loc(path: Sequence[Vertex], t: int) -> Vertex:
+        """Return a path location, extending the path by waiting at its end."""
         return path[t] if t < len(path) else path[-1]
 
     # ------------------------------------------------------------------
@@ -238,6 +265,7 @@ class CBS:
         agent: int,
         constraints: FrozenSet[Constraint],
     ) -> FrozenSet[Constraint]:
+        """Return only constraints that can affect ``agent``."""
         return frozenset(c for c in constraints if c.agent == agent)
 
     @staticmethod
@@ -245,6 +273,7 @@ class CBS:
         agent: int,
         constraints: FrozenSet[Constraint],
     ) -> _ConstraintIndex:
+        """Index one agent's vertex and edge constraints by timestep."""
         vertex: Dict[int, Set[Vertex]] = {}
         edge: Dict[int, Set[Tuple[Vertex, Vertex]]] = {}
         latest_time = -1
@@ -266,6 +295,8 @@ class CBS:
             else:
                 raise ValueError(f"Unknown constraint kind: {constraint.kind}")
 
+        # Freeze the indexed buckets so the compiled representation cannot be
+        # modified accidentally after it is handed to the low-level search.
         return _ConstraintIndex(
             latest_time=latest_time,
             vertex={
@@ -284,6 +315,9 @@ class CBS:
         t: int,
         index: _ConstraintIndex,
     ) -> bool:
+        """Return whether the agent may wait at ``vertex`` forever from ``t``."""
+        # Waiting traverses no directed edge, so only future vertex constraints
+        # can invalidate an otherwise terminal goal configuration.
         for constrained_time, vertices in index.vertex.items():
             if constrained_time >= t and vertex in vertices:
                 return False
@@ -296,6 +330,7 @@ class CBS:
         t: int,
         constraints: FrozenSet[Constraint],
     ) -> bool:
+        """Return whether ``agent`` can remain at ``vertex`` from time ``t``."""
         return self._safe_terminal_indexed(
             vertex,
             t,
@@ -310,7 +345,7 @@ class CBS:
         t: int,
         constraints: FrozenSet[Constraint],
     ) -> bool:
-        """Compatibility wrapper for checking one transition."""
+        """Return whether ``source -> target`` violates an agent constraint."""
         index = self._compile_constraints(agent, constraints)
         return (
             target in index.vertex.get(t + 1, frozenset())
@@ -329,6 +364,7 @@ class CBS:
         ],
         state: Tuple[Vertex, int],
     ) -> Path:
+        """Reconstruct a path from parent links over time-expanded states."""
         path: List[Vertex] = []
         current: Optional[Tuple[Vertex, int]] = state
 
@@ -344,6 +380,7 @@ class CBS:
         parent: Dict[Vertex, Optional[Vertex]],
         vertex: Vertex,
     ) -> Path:
+        """Reconstruct a path from parent links over timeless vertices."""
         path: List[Vertex] = []
         current: Optional[Vertex] = vertex
 
@@ -361,7 +398,11 @@ class CBS:
         goal: Vertex,
         deadline: Optional[float] = None,
     ) -> Tuple[Optional[Path], int, str]:
-        """A* in the finite graph after all temporal constraints expire."""
+        """Find a shortest path in the timeless single-agent graph.
+
+        Returns ``(path, expansions, status)``, where status is ``"success"``,
+        ``"fail"``, or ``"timeout"``.
+        """
         h_start = self.heuristic(agent, start)
         if h_start >= 10**9:
             return None, 0, "fail"
@@ -378,6 +419,8 @@ class CBS:
 
             _f, _h, g, _tie, vertex = heapq.heappop(open_list)
 
+            # A vertex may have been inserted before a cheaper route to the
+            # same vertex was found; discard that stale heap entry.
             if g != best_g.get(vertex):
                 continue
 
@@ -415,7 +458,12 @@ class CBS:
         constraints: FrozenSet[Constraint],
         deadline: Optional[float] = None,
     ) -> Tuple[Optional[Path], int, str]:
-        """Time-expanded A* followed by a finite timeless suffix A*."""
+        """Run constrained time-expanded A* with a timeless suffix search.
+
+        Once all temporal constraints have expired, the remaining problem is
+        solved in the finite timeless graph. Returns ``(path, expansions,
+        status)``, where status is ``"success"``, ``"fail"``, or ``"timeout"``.
+        """
         start = self.starts[agent]
         goal = self.goals[agent]
         h_start = self.heuristic(agent, start)
@@ -451,9 +499,13 @@ class CBS:
             f, _h, g, _tie, vertex, t = heapq.heappop(open_list)
             state = (vertex, t)
 
+            # Best-g suppression occurs before insertion, but a better route
+            # may still make an older heap entry stale before it is popped.
             if g != best_g.get(state):
                 continue
 
+            # A completed prefix-plus-suffix candidate is optimal once no OPEN
+            # node has an f-value below its cost.
             if best_path is not None and best_cost <= f:
                 return best_path, expansions, "success"
 
@@ -470,6 +522,9 @@ class CBS:
                 )
 
             if index.latest_time < t:
+                # No future constraint can distinguish later copies of the same
+                # vertex, so finish in the finite timeless graph rather than
+                # extending the unbounded time-expanded state space.
                 suffix, suffix_expansions, suffix_status = (
                     self.shortest_path_no_time(
                         agent,
@@ -485,6 +540,9 @@ class CBS:
 
                 if suffix is not None:
                     prefix = self._reconstruct_timed_path(parent, state)
+
+                    # The suffix begins at the prefix's final vertex; omit its
+                    # first element to avoid duplicating that configuration.
                     candidate = prefix + suffix[1:]
                     candidate_cost = g + self.path_cost(agent, suffix)
 
@@ -494,6 +552,8 @@ class CBS:
 
                 continue
 
+            # Waiting is added explicitly. dict.fromkeys also removes a
+            # duplicate if the input graph already contains a self-loop.
             choices = tuple(
                 dict.fromkeys((vertex, *self.graph.get(vertex, ())))
             )
@@ -543,6 +603,9 @@ class CBS:
         constraints: FrozenSet[Constraint],
         deadline: Optional[float] = None,
     ) -> Tuple[Optional[Path], int, str, bool]:
+        """Run or retrieve a low-level search and report whether it hit cache."""
+        # Other agents' constraints cannot affect this search, so excluding them
+        # makes equivalent CT nodes share the same immutable cache key.
         relevant = self._relevant_constraints(agent, constraints)
         key = (agent, relevant)
         cached = self._low_level_cache.get(key)
@@ -556,6 +619,8 @@ class CBS:
             deadline,
         )
 
+        # A timeout depends on the remaining wall-clock budget and is not a
+        # reusable statement about feasibility, so timeout results are excluded.
         if status != "timeout":
             self._low_level_cache[key] = _CachedLowLevelResult(
                 path=path,
@@ -570,6 +635,7 @@ class CBS:
         constraints: FrozenSet[Constraint],
         deadline: Optional[float] = None,
     ) -> Tuple[Optional[Path], int, str]:
+        """Run cached constrained low-level search for one agent."""
         path, expansions, status, _cache_hit = self._low_level_with_cache(
             agent,
             constraints,
@@ -585,13 +651,19 @@ class CBS:
         self,
         paths: Dict[int, Path],
     ) -> Optional[Conflict]:
-        """Return the earliest conflict using O(Tn) indexed scans."""
+        """Return the earliest vertex or edge-swap conflict in ``paths``.
+
+        Per timestep, hash maps index occupied vertices and directed moves, so
+        conflict detection takes O(Tn) rather than comparing every agent pair.
+        """
         final_time = max(
             (len(path) - 1 for path in paths.values()),
             default=0,
         )
 
         for t in range(final_time + 1):
+            # Map each occupied vertex to the first agent seen there. Because
+            # agents are scanned in sorted order, ties remain deterministic.
             first_at_vertex: Dict[Vertex, int] = {}
             best_vertex_pair: Optional[Tuple[int, int, Vertex]] = None
 
@@ -623,6 +695,8 @@ class CBS:
             if t == final_time:
                 continue
 
+            # Record directed moves and detect a swap by looking up the
+            # reverse edge, avoiding an O(n^2) pairwise scan.
             traversed: Dict[Tuple[Vertex, Vertex], int] = {}
             best_edge: Optional[
                 Tuple[int, int, Vertex, Vertex, Vertex, Vertex]
@@ -681,6 +755,7 @@ class CBS:
         conflict: Conflict,
         agent: int,
     ) -> Constraint:
+        """Create the branch constraint for ``agent`` from ``conflict``."""
         if conflict.kind == "vertex":
             return Constraint.vertex(
                 agent,
@@ -712,17 +787,29 @@ class CBS:
     # ------------------------------------------------------------------
 
     def solve(self, verbose: bool = False):
+        """Run CBS and return ``(solution, statistics)``.
+
+        ``ct_expansions`` counts high-level constraint-tree nodes, whereas
+        ``low_level_expansions`` counts states expanded by all single-agent
+        searches. ``total_expansions`` is their sum, but the separate values
+        remain more informative because the two expansion types have different
+        computational costs.
+        """
         deadline = (
             time.perf_counter() + self.max_runtime_sec
             if self.max_runtime_sec is not None
             else None
         )
 
+        # Cache entries are valid only for this graph, starts, goals, and
+        # objective; clear them so each solve call has independent statistics.
         self._low_level_cache.clear()
 
+        # High-level statistics.
         ct_expansions = 0
         generated = 0
 
+        # Low-level statistics, including a root/conflict phase breakdown.
         low_level_calls = 0
         low_level_expansions = 0
         low_level_time_sec = 0.0
@@ -748,7 +835,8 @@ class CBS:
             agent: int,
             constraints: FrozenSet[Constraint],
             phase: str,
-        ) -> Tuple[Optional[Path], int, str]:
+        ) -> Tuple[Optional[Path], str]:
+            """Run and instrument one cached low-level search."""
             nonlocal low_level_calls
             nonlocal low_level_expansions
             nonlocal low_level_time_sec
@@ -789,31 +877,16 @@ class CBS:
             else:
                 raise ValueError(f"Unknown low-level phase: {phase}")
 
-            return path, expansions, status
+            return path, status
 
         def make_info(status: str) -> Dict[str, object]:
+            """Build one consistent statistics dictionary for every exit."""
             return {
                 "status": status,
-                "objective": (
-                    "sum_of_loss"
-                    if self.objective == "sum_of_loss"
-                    else "makespan"
-                ),
-                "search_objective": (
-                    "sum_of_loss"
-                    if self.objective == "sum_of_loss"
-                    else "makespan"
-                ),
-                "reported_cost_objective": (
-                    "sum_of_loss"
-                    if self.objective == "sum_of_loss"
-                    else "makespan"
-                ),
-                "optimal_for": (
-                    "sum_of_loss"
-                    if self.objective == "sum_of_loss"
-                    else "makespan"
-                ),
+                "objective": self.objective,
+                "search_objective": self.objective,
+                "reported_cost_objective": self.objective,
+                "optimal_for": self.objective,
                 "ct_expansions": ct_expansions,
                 "high_level_expansions": ct_expansions,
                 "generated": generated,
@@ -835,6 +908,8 @@ class CBS:
                 "conflict_detection_time_sec": conflict_detection_time_sec,
                 "total_expansions": ct_expansions + low_level_expansions,
                 "max_open_size": max_open_size,
+                # Keep merge/loop fields at zero so benchmark aggregation can
+                # consume CBS and CBS* statistics through the same schema.
                 "merges": 0,
                 "merge_replan_successes": 0,
                 "merge_replan_failures": 0,
@@ -864,7 +939,7 @@ class CBS:
             if self.timed_out(deadline):
                 return None, make_info("timeout")
 
-            path, _expansions, status = run_low_level(
+            path, status = run_low_level(
                 agent,
                 root_constraints,
                 "root",
@@ -919,6 +994,8 @@ class CBS:
                 final_cost = node.cost
                 return node.paths, make_info("solution")
 
+            # Standard CBS creates one child per conflicting agent, adding a
+            # prohibiting constraint and replanning only that agent.
             for agent in (conflict.a1, conflict.a2):
                 if self.timed_out(deadline):
                     return None, make_info("timeout")
@@ -931,11 +1008,9 @@ class CBS:
                 if new_constraint in node.constraints:
                     continue
 
-                child_constraints = frozenset(
-                    set(node.constraints) | {new_constraint}
-                )
+                child_constraints = node.constraints | {new_constraint}
 
-                new_path, _expansions, status = run_low_level(
+                new_path, status = run_low_level(
                     agent,
                     child_constraints,
                     "conflict",

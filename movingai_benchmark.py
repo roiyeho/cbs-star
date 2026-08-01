@@ -61,20 +61,14 @@ DOWNLOAD_USER_AGENT = "CBSStar-MovingAI-Benchmark/1.0"
 # ]
 
 BENCHMARK_MAPS = [
-    "empty-32-32",
+    #"empty-32-32",
+    #"random-32-32-10",
+    #"random-64-64-10",
+    #"room-32-32-4",
 
-    "random-32-32-10",
-    "random-64-64-10",
-
-    "room-32-32-4",
-    #"room-64-64-8",
-
-    #"maze-32-32-2",
-    #"maze-32-32-4",
-
-    #"warehouse-10-20-10-2-1",
+    "warehouse-10-20-10-2-1",
+    #"warehouse-10-20-10-2-2",
     #"warehouse-20-40-10-2-1",
-
     #"den520d",
     #"ost003d",
     #"brc202d",

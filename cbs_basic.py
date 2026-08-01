@@ -1,3 +1,5 @@
+"""Basic Conflict-Based Search implementation for MAPF."""
+
 from __future__ import annotations
 
 from collections import deque
@@ -8,21 +10,39 @@ import heapq
 import itertools
 import time
 
+
 Vertex = Hashable
+
+# Constraint sets use frozenset because they are immutable search-node state
+# and can be shared safely between parent and child constraint-tree nodes.
 Path = Tuple[Vertex, ...]
 
 
 @dataclass(frozen=True)
 class Constraint:
+    """Vertex or directed-edge constraint imposed on one agent."""
+
     kind: str          # "vertex" or "edge"
     agent: int
     time: int
-    u: Vertex
-    v: Optional[Vertex] = None
+    u: Vertex          # vertex for vertex constraints; source for edge constraints
+    v: Optional[Vertex] = None  # target for edge constraints
+
+    @staticmethod
+    def vertex(agent: int, v: Vertex, t: int) -> "Constraint":
+        """Create a constraint forbidding ``agent`` from vertex ``v`` at ``t``."""
+        return Constraint(kind="vertex", agent=agent, time=t, u=v)
+
+    @staticmethod
+    def edge(agent: int, u: Vertex, v: Vertex, t: int) -> "Constraint":
+        """Create a constraint forbidding traversal ``u -> v`` starting at ``t``."""
+        return Constraint(kind="edge", agent=agent, time=t, u=u, v=v)
 
 
 @dataclass(frozen=True)
 class Conflict:
+    """First detected vertex or edge-swap conflict between two agents."""
+
     kind: str          # "vertex" or "edge"
     a1: int
     a2: int
@@ -36,18 +56,25 @@ class Conflict:
 
 @dataclass
 class CTNode:
+    """Constraint-tree node containing constraints and single-agent paths."""
+
     constraints: FrozenSet[Constraint]
     paths: Dict[int, Path]
     cost: int
 
 
 class CBS:
-    """Standard Conflict-Based Search.
+    """Standard Conflict-Based Search with a deliberately simple low level.
 
-    The default objective is sum-of-loss: every transition costs one except
-    waiting at the agent's goal, which costs zero. Makespan is also supported.
-    Standard permanent-arrival SOC is intentionally not exposed because it is
-    a different objective.
+    For the ``sum_of_loss`` objective, every transition costs one except a
+    goal-to-goal wait, which costs zero even if the agent later leaves its goal.
+    Makespan is also supported. Standard permanent-arrival SOC is intentionally
+    not exposed because it is a different objective.
+
+    Each constraint-tree child adds one constraint to one agent and replans
+    only that agent. Unlike the optimized implementation, this basic reference
+    version scans constraints directly and uses a finite time horizon rather
+    than switching to a separate timeless suffix search.
     """
 
     def __init__(
@@ -58,6 +85,13 @@ class CBS:
         objective: str = "sum_of_loss",
         max_runtime_sec: Optional[float] = None,
     ):
+        """Initialize the MAPF instance and precompute goal-distance tables."""
+        if set(starts) != set(goals):
+            raise ValueError("starts and goals must contain the same agents")
+
+        # Normalize harmless spelling variants at the API boundary, while
+        # rejecting SOC because it is not the transition-based objective used
+        # by this implementation.
         objective_key = (
             objective.strip().lower().replace("-", "_").replace(" ", "_")
         )
@@ -77,52 +111,68 @@ class CBS:
                 f"{objective!r}; expected 'sum_of_loss' or 'makespan'."
             )
 
-        self.graph = graph
-        self.starts = starts
-        self.goals = goals
+        # Copy input containers so later caller-side mutations do not alter an
+        # active search. Vertices appearing only as neighbors receive an empty
+        # adjacency list.
+        self.graph = {v: list(neighbors) for v, neighbors in graph.items()}
+        self.starts = dict(starts)
+        self.goals = dict(goals)
         self.objective = normalized_objective
         self.max_runtime_sec = max_runtime_sec
+        self.agents = tuple(sorted(starts))
 
-        self.agents = tuple(sorted(starts.keys()))
+        self.vertices = set(self.graph)
+        for neighbors in self.graph.values():
+            self.vertices.update(neighbors)
 
-        self.vertices = set(graph.keys())
-        for nbrs in graph.values():
-            self.vertices.update(nbrs)
+        for vertex in self.vertices:
+            self.graph.setdefault(vertex, [])
 
+        # Reverse-graph BFS provides exact single-agent distances to each goal,
+        # which are used as admissible low-level heuristics.
         self.reverse_graph = self._build_reverse_graph()
         self.dist_to_goal = {
-            a: self._compute_distances_to_goal(self.goals[a])
-            for a in self.agents
+            agent: self._compute_distances_to_goal(self.goals[agent])
+            for agent in self.agents
         }
 
-    def timed_out(self, deadline: Optional[float]) -> bool:
+    # ------------------------------------------------------------------
+    # Graph and objective helpers
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def timed_out(deadline: Optional[float]) -> bool:
+        """Return whether the optional absolute performance-counter deadline passed."""
         return deadline is not None and time.perf_counter() >= deadline
 
     def _build_reverse_graph(self) -> Dict[Vertex, List[Vertex]]:
-        reverse = {v: [] for v in self.vertices}
+        """Build the reverse adjacency list used by backward BFS."""
+        reverse = {vertex: [] for vertex in self.vertices}
 
-        for u, nbrs in self.graph.items():
-            for v in nbrs:
-                reverse.setdefault(v, []).append(u)
+        for source, neighbors in self.graph.items():
+            for target in neighbors:
+                reverse.setdefault(target, []).append(source)
 
         return reverse
 
     def _compute_distances_to_goal(self, goal: Vertex) -> Dict[Vertex, int]:
+        """Compute shortest-path distances by running BFS backward from ``goal``."""
         dist = {goal: 0}
-        q = deque([goal])
+        queue = deque([goal])
 
-        while q:
-            v = q.popleft()
+        while queue:
+            vertex = queue.popleft()
 
-            for u in self.reverse_graph.get(v, []):
-                if u not in dist:
-                    dist[u] = dist[v] + 1
-                    q.append(u)
+            for predecessor in self.reverse_graph.get(vertex, []):
+                if predecessor not in dist:
+                    dist[predecessor] = dist[vertex] + 1
+                    queue.append(predecessor)
 
         return dist
 
-    def heuristic(self, agent: int, v: Vertex) -> float:
-        return self.dist_to_goal[agent].get(v, float("inf"))
+    def heuristic(self, agent: int, vertex: Vertex) -> float:
+        """Return the exact obstacle-only distance from ``vertex`` to the goal."""
+        return self.dist_to_goal[agent].get(vertex, float("inf"))
 
     def transition_cost(
         self,
@@ -142,6 +192,7 @@ class CBS:
         return 0 if source == goal and target == goal else 1
 
     def path_cost(self, agent: int, path: Path) -> int:
+        """Return the accumulated transition cost of one single-agent path."""
         if self.objective == "makespan":
             return len(path) - 1
 
@@ -151,6 +202,7 @@ class CBS:
         )
 
     def solution_cost(self, paths: Dict[int, Path]) -> int:
+        """Return the objective value of a complete set of agent paths."""
         if not paths:
             return 0
 
@@ -165,32 +217,32 @@ class CBS:
             for agent, path in paths.items()
         )
 
-    def loc(self, path: Path, t: int) -> Vertex:
-        if t < len(path):
-            return path[t]
-        return path[-1]
+    @staticmethod
+    def loc(path: Path, t: int) -> Vertex:
+        """Return a path location, extending the path by waiting at its end."""
+        return path[t] if t < len(path) else path[-1]
+
+    # ------------------------------------------------------------------
+    # Constraint handling and low-level search
+    # ------------------------------------------------------------------
 
     def safe_terminal(
         self,
         agent: int,
-        v: Vertex,
+        vertex: Vertex,
         t: int,
         constraints: FrozenSet[Constraint],
     ) -> bool:
-        """
-        Return True iff agent can remain at vertex v forever from time t onward.
+        """Return whether ``agent`` can wait at ``vertex`` forever from ``t``.
 
-        Since this implementation does not encode wait actions as self-edge
-        constraints, only future vertex constraints can invalidate terminal
-        waiting.
+        Since wait actions are not encoded as self-edge constraints, only a
+        future vertex constraint can invalidate terminal waiting.
         """
-        for c in constraints:
-            if c.agent != agent or c.time < t:
+        for constraint in constraints:
+            if constraint.agent != agent or constraint.time < t:
                 continue
 
-            # Future vertex constraint: agent cannot remain at its terminal
-            # location.
-            if c.kind == "vertex" and c.u == v:
+            if constraint.kind == "vertex" and constraint.u == vertex:
                 return False
 
         return True
@@ -198,34 +250,57 @@ class CBS:
     def violates_constraint(
         self,
         agent: int,
-        u: Vertex,
-        v: Vertex,
+        source: Vertex,
+        target: Vertex,
         t: int,
         constraints: FrozenSet[Constraint],
     ) -> bool:
-        """
-        Check whether transition u -> v from time t to t+1 violates a
-        constraint.
-        """
-        for c in constraints:
-            if c.agent != agent:
+        """Return whether transition ``source -> target`` at time ``t`` is forbidden."""
+        for constraint in constraints:
+            if constraint.agent != agent:
                 continue
 
-            if c.kind == "vertex":
-                # Agent is forbidden from being at c.u at time c.time.
-                if c.time == t + 1 and c.u == v:
+            if constraint.kind == "vertex":
+                # A vertex constraint applies to the location after the move.
+                if constraint.time == t + 1 and constraint.u == target:
                     return True
 
-            elif c.kind == "edge":
-                # Agent is forbidden from traversing c.u -> c.v between
-                # c.time and c.time+1.
-                if c.time == t and c.u == u and c.v == v:
+            elif constraint.kind == "edge":
+                # An edge constraint applies to the directed traversal that
+                # starts at its recorded time.
+                if (
+                    constraint.time == t
+                    and constraint.u == source
+                    and constraint.v == target
+                ):
                     return True
 
             else:
-                raise ValueError(f"Unknown constraint kind: {c.kind}")
+                raise ValueError(
+                    f"Unknown constraint kind: {constraint.kind}"
+                )
 
         return False
+
+    @staticmethod
+    def reconstruct_path(
+        parent: Dict[
+            Tuple[Vertex, int],
+            Optional[Tuple[Vertex, int]],
+        ],
+        state: Tuple[Vertex, int],
+    ) -> Path:
+        """Reconstruct a timed path from parent pointers."""
+        path: List[Vertex] = []
+        current: Optional[Tuple[Vertex, int]] = state
+
+        while current is not None:
+            vertex, _t = current
+            path.append(vertex)
+            current = parent[current]
+
+        path.reverse()
+        return tuple(path)
 
     def low_level_search(
         self,
@@ -233,185 +308,217 @@ class CBS:
         constraints: FrozenSet[Constraint],
         deadline: Optional[float] = None,
     ) -> Tuple[Optional[Path], int, str]:
-        """
-        Plain time-expanded A* for a single agent.
+        """Run plain time-expanded A* for one agent.
 
-        Returns:
-            path, expansions, status
-
-        where status is one of:
-            "success", "fail", "timeout"
+        Returns ``(path, expansions, status)``, where ``status`` is
+        ``"success"``, ``"fail"``, or ``"timeout"``.
         """
         start = self.starts[agent]
         goal = self.goals[agent]
+        h_start = self.heuristic(agent, start)
 
-        if self.heuristic(agent, start) == float("inf"):
+        if h_start == float("inf"):
+            return None, 0, "fail"
+
+        # A time-zero vertex constraint invalidates the fixed start state.
+        if any(
+            constraint.agent == agent
+            and constraint.kind == "vertex"
+            and constraint.time == 0
+            and constraint.u == start
+            for constraint in constraints
+        ):
             return None, 0, "fail"
 
         latest_constraint_time = max(
-            [c.time for c in constraints if c.agent == agent],
+            (
+                constraint.time
+                for constraint in constraints
+                if constraint.agent == agent
+            ),
             default=0,
         )
 
-        # Low-level search horizon in time steps.
-        # After the last relevant constraint, if the goal is reachable, a simple
-        # path to the goal requires at most |V|-1 moves.
+        # After the last relevant temporal constraint, a reachable goal has a
+        # simple path of at most |V|-1 moves. This finite bound keeps the basic
+        # time-expanded search from generating states forever.
         search_horizon = latest_constraint_time + len(self.vertices) + 1
 
         counter = itertools.count()
-        OPEN = []
-
-        h0 = self.heuristic(agent, start)
-        heapq.heappush(OPEN, (h0, 0, next(counter), start, 0))
-
-        best = {(start, 0): 0}
-        parent = {(start, 0): None}
-
+        open_list = [(h_start, 0, next(counter), start, 0)]
+        best_g = {(start, 0): 0}
+        parent: Dict[
+            Tuple[Vertex, int],
+            Optional[Tuple[Vertex, int]],
+        ] = {(start, 0): None}
         expansions = 0
 
-        while OPEN:
+        while open_list:
             if self.timed_out(deadline):
                 return None, expansions, "timeout"
 
-            _f, g, _idx, v, t = heapq.heappop(OPEN)
+            _f, g, _tie, vertex, t = heapq.heappop(open_list)
+            state = (vertex, t)
 
-            # Skip stale heap entries.
-            if g > best.get((v, t), float("inf")):
+            # Multiple heap entries may refer to the same timed state. Only
+            # the entry matching its current best g-value remains active.
+            if g > best_g.get(state, float("inf")):
                 continue
 
             expansions += 1
 
-            if v == goal and self.safe_terminal(agent, v, t, constraints):
-                return self.reconstruct_path(parent, (v, t)), expansions, "success"
+            if (
+                vertex == goal
+                and self.safe_terminal(
+                    agent,
+                    vertex,
+                    t,
+                    constraints,
+                )
+            ):
+                return (
+                    self.reconstruct_path(parent, state),
+                    expansions,
+                    "success",
+                )
 
             if t >= search_horizon:
                 continue
 
-            successors = [v] + list(self.graph.get(v, []))  # wait + move
+            # The agent may wait or traverse one outgoing graph edge.
+            successors = (vertex, *self.graph.get(vertex, ()))
 
-            for v_next in successors:
-                if self.violates_constraint(agent, v, v_next, t, constraints):
+            for target in successors:
+                if self.violates_constraint(
+                    agent,
+                    vertex,
+                    target,
+                    t,
+                    constraints,
+                ):
                     continue
 
-                h = self.heuristic(agent, v_next)
+                h = self.heuristic(agent, target)
                 if h == float("inf"):
                     continue
 
-                t_next = t + 1
-                g_next = g + self.transition_cost(agent, v, v_next)
-                state_next = (v_next, t_next)
+                next_state = (target, t + 1)
+                new_g = g + self.transition_cost(agent, vertex, target)
 
-                if g_next < best.get(state_next, float("inf")):
-                    best[state_next] = g_next
-                    parent[state_next] = (v, t)
+                if new_g >= best_g.get(next_state, float("inf")):
+                    continue
 
-                    heapq.heappush(
-                        OPEN,
-                        (g_next + h, g_next, next(counter), v_next, t_next),
-                    )
+                best_g[next_state] = new_g
+                parent[next_state] = state
+                heapq.heappush(
+                    open_list,
+                    (
+                        new_g + h,
+                        new_g,
+                        next(counter),
+                        target,
+                        t + 1,
+                    ),
+                )
 
         return None, expansions, "fail"
 
-    def reconstruct_path(
+    # ------------------------------------------------------------------
+    # High-level conflict handling
+    # ------------------------------------------------------------------
+
+    def find_first_conflict(
         self,
-        parent: Dict[Tuple[Vertex, int], Optional[Tuple[Vertex, int]]],
-        state: Tuple[Vertex, int],
-    ) -> Path:
-        path = []
+        paths: Dict[int, Path],
+    ) -> Optional[Conflict]:
+        """Return the earliest vertex or edge-swap conflict."""
+        final_time = max(
+            (len(path) - 1 for path in paths.values()),
+            default=0,
+        )
 
-        while state is not None:
-            v, _t = state
-            path.append(v)
-            state = parent[state]
+        for t in range(final_time + 1):
+            occupied: Dict[Vertex, int] = {}
 
-        path.reverse()
-        return tuple(path)
+            # Return the first vertex conflict in deterministic agent order.
+            for agent in self.agents:
+                vertex = self.loc(paths[agent], t)
 
-    def find_first_conflict(self, paths: Dict[int, Path]) -> Optional[Conflict]:
-        T = max(len(p) - 1 for p in paths.values())
-
-        for t in range(T + 1):
-            occupied = {}
-
-            # Vertex conflicts.
-            for a in self.agents:
-                v = self.loc(paths[a], t)
-
-                if v in occupied:
+                if vertex in occupied:
                     return Conflict(
                         kind="vertex",
-                        a1=occupied[v],
-                        a2=a,
+                        a1=occupied[vertex],
+                        a2=agent,
                         time=t,
-                        vertex=v,
+                        vertex=vertex,
                     )
 
-                occupied[v] = a
+                occupied[vertex] = agent
 
-            # Edge-swap conflicts.
-            if t < T:
-                for i, a1 in enumerate(self.agents):
-                    for a2 in self.agents[i + 1:]:
-                        u1 = self.loc(paths[a1], t)
-                        v1 = self.loc(paths[a1], t + 1)
+            if t == final_time:
+                continue
 
-                        u2 = self.loc(paths[a2], t)
-                        v2 = self.loc(paths[a2], t + 1)
+            # Check all unordered pairs for opposite directed traversals.
+            for i, a1 in enumerate(self.agents):
+                for a2 in self.agents[i + 1:]:
+                    u1 = self.loc(paths[a1], t)
+                    v1 = self.loc(paths[a1], t + 1)
+                    u2 = self.loc(paths[a2], t)
+                    v2 = self.loc(paths[a2], t + 1)
 
-                        if (
-                            u1 != v1
-                            and u2 != v2
-                            and u1 == v2
-                            and u2 == v1
-                        ):
-                            return Conflict(
-                                kind="edge",
-                                a1=a1,
-                                a2=a2,
-                                time=t,
-                                u1=u1,
-                                v1=v1,
-                                u2=u2,
-                                v2=v2,
-                            )
+                    if (
+                        u1 != v1
+                        and u2 != v2
+                        and u1 == v2
+                        and u2 == v1
+                    ):
+                        return Conflict(
+                            kind="edge",
+                            a1=a1,
+                            a2=a2,
+                            time=t,
+                            u1=u1,
+                            v1=v1,
+                            u2=u2,
+                            v2=v2,
+                        )
 
         return None
 
+    @staticmethod
     def constraint_from_conflict(
-        self,
         conflict: Conflict,
         agent: int,
     ) -> Constraint:
+        """Create the branch constraint for one agent in ``conflict``."""
         if conflict.kind == "vertex":
-            return Constraint(
-                kind="vertex",
-                agent=agent,
-                time=conflict.time,
-                u=conflict.vertex,
+            return Constraint.vertex(
+                agent,
+                conflict.vertex,
+                conflict.time,
             )
 
         if conflict.kind == "edge":
             if agent == conflict.a1:
-                return Constraint(
-                    kind="edge",
-                    agent=agent,
-                    time=conflict.time,
-                    u=conflict.u1,
-                    v=conflict.v1,
+                return Constraint.edge(
+                    agent,
+                    conflict.u1,
+                    conflict.v1,
+                    conflict.time,
                 )
 
             if agent == conflict.a2:
-                return Constraint(
-                    kind="edge",
-                    agent=agent,
-                    time=conflict.time,
-                    u=conflict.u2,
-                    v=conflict.v2,
+                return Constraint.edge(
+                    agent,
+                    conflict.u2,
+                    conflict.v2,
+                    conflict.time,
                 )
 
         raise ValueError("Agent is not involved in the conflict.")
 
     def solve(self, verbose: bool = False):
+        """Run CBS and return ``(solution, statistics)``."""
         deadline = (
             time.perf_counter() + self.max_runtime_sec
             if self.max_runtime_sec is not None
@@ -420,40 +527,50 @@ class CBS:
 
         low_level_calls = 0
         low_level_expansions = 0
+        ct_expansions = 0
+        generated = 0
 
-        root_constraints = frozenset()
-        root_paths = {}
+        def make_info(status: str) -> Dict[str, object]:
+            """Build the common statistics dictionary used at every exit."""
+            return {
+                "status": status,
+                "ct_expansions": ct_expansions,
+                "generated": generated,
+                "low_level_calls": low_level_calls,
+                "low_level_expansions": low_level_expansions,
+            }
 
-        # Root node: plan each agent independently.
-        for a in self.agents:
-            path, expansions, ll_status = self.low_level_search(
-                a,
-                root_constraints,
+        def run_low_level(
+            agent: int,
+            constraints: FrozenSet[Constraint],
+        ) -> Tuple[Optional[Path], str]:
+            """Run one low-level search and update aggregate counters."""
+            nonlocal low_level_calls
+            nonlocal low_level_expansions
+
+            path, expansions, status = self.low_level_search(
+                agent,
+                constraints,
                 deadline,
             )
-
             low_level_calls += 1
             low_level_expansions += expansions
+            return path, status
 
-            if ll_status == "timeout":
-                return None, {
-                    "status": "timeout",
-                    "ct_expansions": 0,
-                    "generated": 0,
-                    "low_level_calls": low_level_calls,
-                    "low_level_expansions": low_level_expansions,
-                }
+        root_constraints: FrozenSet[Constraint] = frozenset()
+        root_paths: Dict[int, Path] = {}
+
+        # Root node: plan each agent independently without CBS constraints.
+        for agent in self.agents:
+            path, status = run_low_level(agent, root_constraints)
+
+            if status == "timeout":
+                return None, make_info("timeout")
 
             if path is None:
-                return None, {
-                    "status": "no_solution_at_root",
-                    "ct_expansions": 0,
-                    "generated": 0,
-                    "low_level_calls": low_level_calls,
-                    "low_level_expansions": low_level_expansions,
-                }
+                return None, make_info("no_solution_at_root")
 
-            root_paths[a] = path
+            root_paths[agent] = path
 
         root = CTNode(
             constraints=root_constraints,
@@ -462,25 +579,15 @@ class CBS:
         )
 
         counter = itertools.count()
-        OPEN = []
-        heapq.heappush(OPEN, (root.cost, next(counter), root))
-
-        ct_expansions = 0
+        open_list = [(root.cost, next(counter), root)]
         generated = 1
 
-        while OPEN:
+        while open_list:
             if self.timed_out(deadline):
-                return None, {
-                    "status": "timeout",
-                    "ct_expansions": ct_expansions,
-                    "generated": generated,
-                    "low_level_calls": low_level_calls,
-                    "low_level_expansions": low_level_expansions,
-                }
+                return None, make_info("timeout")
 
-            _cost, _idx, node = heapq.heappop(OPEN)
+            _cost, _tie, node = heapq.heappop(open_list)
             ct_expansions += 1
-
             conflict = self.find_first_conflict(node.paths)
 
             if verbose:
@@ -492,70 +599,49 @@ class CBS:
                 )
 
             if conflict is None:
-                return node.paths, {
-                    "status": "solution",
-                    "ct_expansions": ct_expansions,
-                    "generated": generated,
-                    "low_level_calls": low_level_calls,
-                    "low_level_expansions": low_level_expansions,
-                }
+                return node.paths, make_info("solution")
 
-            for a in (conflict.a1, conflict.a2):
+            # Standard CBS creates one child per conflicting agent. Each child
+            # adds the corresponding constraint and replans only that agent.
+            for agent in (conflict.a1, conflict.a2):
                 if self.timed_out(deadline):
-                    return None, {
-                        "status": "timeout",
-                        "ct_expansions": ct_expansions,
-                        "generated": generated,
-                        "low_level_calls": low_level_calls,
-                        "low_level_expansions": low_level_expansions,
-                    }
+                    return None, make_info("timeout")
 
-                new_constraint = self.constraint_from_conflict(conflict, a)
+                new_constraint = self.constraint_from_conflict(
+                    conflict,
+                    agent,
+                )
 
                 if new_constraint in node.constraints:
                     continue
 
-                new_constraints = frozenset(set(node.constraints) | {new_constraint})
-
-                new_path, expansions, ll_status = self.low_level_search(
-                    a,
-                    new_constraints,
-                    deadline,
+                child_constraints = node.constraints | {new_constraint}
+                new_path, status = run_low_level(
+                    agent,
+                    child_constraints,
                 )
 
-                low_level_calls += 1
-                low_level_expansions += expansions
-
-                if ll_status == "timeout":
-                    return None, {
-                        "status": "timeout",
-                        "ct_expansions": ct_expansions,
-                        "generated": generated,
-                        "low_level_calls": low_level_calls,
-                        "low_level_expansions": low_level_expansions,
-                    }
+                if status == "timeout":
+                    return None, make_info("timeout")
 
                 if new_path is None:
                     if verbose:
-                        print(f"  child for agent {a}: pruned")
+                        print(f"  child for agent {agent}: pruned")
                     continue
 
-                new_paths = dict(node.paths)
-                new_paths[a] = new_path
+                child_paths = dict(node.paths)
+                child_paths[agent] = new_path
 
                 child = CTNode(
-                    constraints=new_constraints,
-                    paths=new_paths,
-                    cost=self.solution_cost(new_paths),
+                    constraints=child_constraints,
+                    paths=child_paths,
+                    cost=self.solution_cost(child_paths),
                 )
 
-                heapq.heappush(OPEN, (child.cost, next(counter), child))
+                heapq.heappush(
+                    open_list,
+                    (child.cost, next(counter), child),
+                )
                 generated += 1
 
-        return None, {
-            "status": "no_solution",
-            "ct_expansions": ct_expansions,
-            "generated": generated,
-            "low_level_calls": low_level_calls,
-            "low_level_expansions": low_level_expansions,
-        }
+        return None, make_info("no_solution")
