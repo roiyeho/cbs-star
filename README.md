@@ -2,60 +2,60 @@
 
 This archive contains the implementation and experimental code accompanying the anonymous submission **“Complete Conflict-Based Search for Multi-Agent Path Finding.”**
 
-CBS* extends Conflict-Based Search (CBS) with detection of repeated nonterminal joint configurations and permanent meta-agent merging. The archive also contains the baseline implementations and scripts used for the solvable MovingAI experiments and the six-class unsolvable benchmark.
+CBS* extends Conflict-Based Search (CBS) with detection of repeated nonterminal joint configurations and permanent meta-agent merging. The archive also includes the baseline implementations, benchmark data, result files, and figure-generation notebooks used for the evaluation.
 
-## Contents
-
-A typical archive layout is:
+## Archive contents
 
 ```text
 .
 ├── cbs_star_optimized.py       # CBS* implementation used in the experiments
 ├── cbs_star_basic.py           # Simpler reference implementation of CBS*
-├── cbs_optimized.py            # Optimized CBS baseline
+├── cbs_optimized.py            # Optimized CBS baseline used in experiments
+├── cbs_basic.py                # Simpler reference implementation of CBS
+├── cbs_star_with_heuristics.py # CBS* variant with high-level enhancements
+├── cbs_with_heuristics.py      # CBS variant with high-level enhancements
 ├── mapf_algos/
 │   ├── lacam.py                # LaCAM and LaCAM*
-│   ├── epea_star.py            # EPEA*
+│   ├── epea_star.py            # EPEA* under sum of loss
+│   ├── epea_star_sum_of_costs.py
 │   └── odrm_star.py            # ODrM*
 ├── movingai_benchmark.py       # Solvable MovingAI benchmark
 ├── unsolvable_benchmark.py     # Six-class unsolvable benchmark
-├── plot_movingai_results.py    # Solvable-result plotting script
-├── data/                       # Generated instances and benchmark data
-├── results/                    # Detailed and aggregated CSV results
-└── figures/                    # Generated figures
+├── test_3by3_no_solution.py    # Small infeasibility example
+├── data/
+│   ├── movingai/               # Included MovingAI maps and scenarios
+│   └── unsolvable_instances.json
+├── results/                    # Detailed, summary, and instance files
+└── figures/                    # Figure notebooks and generated PDFs
 ```
 
-The optimized CBS and CBS* implementations are the versions used for the reported experiments. The basic implementations are included as more direct reference versions.
+The optimized CBS and CBS* implementations are the versions used for the reported experiments. The basic implementations are included as clearer reference versions.
 
 ## Requirements
 
-- Python 3.10 or newer is recommended.
-- The core solvers and benchmark scripts use the Python standard library.
-- Figure generation requires Matplotlib.
+- Python 3.10 or newer.
+- The solvers and benchmark scripts use only the Python standard library.
+- Re-running the figure notebooks requires Jupyter and Matplotlib; `SwapInstance.ipynb` also uses NetworkX.
 
-Install the plotting dependency with:
+Optional plotting dependencies can be installed with:
 
 ```bash
-python -m pip install matplotlib
+python -m pip install jupyter matplotlib networkx
 ```
 
-Run all commands from the root directory of the extracted archive so that the local solver modules can be imported correctly.
+Run commands from the root directory of the extracted archive so that the local solver modules can be imported correctly.
 
 ## Quick sanity check
 
-A small unsolvable-benchmark run can be used to verify the installation:
+The following small run verifies instance generation and the CBS*/ODrM* adapters without overwriting the archived results:
 
 ```bash
-python unsolvable_benchmark.py --k_min 5 --k_max 5 --reps 1 --time_limit 5 --algorithms "CBS*" "ODrM*" --no_timestamp
+python unsolvable_benchmark.py --k_min 5 --k_max 5 --reps 1 --time_limit 5 --algorithms "CBS*" "ODrM*" --instances_out results/sanity_instances.json --detailed_results_out results/sanity_detailed.csv --summary_results_out results/sanity_summary.csv --no_timestamp
 ```
 
-The script should generate the selected instances, run the requested algorithms, print one result line per run, and write JSON/CSV files under `data/` and `results/`.
-
-Algorithm names containing `*` should be quoted in shells that treat `*` as a wildcard.
+The script runs all six unsolvable classes for `k=5`, prints one result line per algorithm and instance, and writes the three requested output files. Algorithm names containing `*` should be quoted in shells that expand wildcards.
 
 ## Using CBS* directly
-
-The solver accepts an adjacency-list graph and dictionaries mapping agent identifiers to start and goal vertices:
 
 ```python
 from cbs_star_optimized import CBSStar
@@ -66,16 +66,8 @@ graph = {
     "v": ["u", "R"],
     "R": ["v"],
 }
-
-starts = {
-    1: "u",
-    2: "v",
-}
-
-goals = {
-    1: "v",
-    2: "u",
-}
+starts = {1: "u", 2: "v"}
+goals = {1: "v", 2: "u"}
 
 solver = CBSStar(
     graph=graph,
@@ -84,7 +76,6 @@ solver = CBSStar(
     objective="sum_of_loss",
     max_runtime_sec=30.0,
 )
-
 solution, info = solver.solve()
 
 print("status:", info["status"])
@@ -93,33 +84,32 @@ print("merges:", info.get("merges"))
 print("expansions:", info.get("total_expansions"))
 ```
 
-The principal objective used in the experiments is `sum_of_loss`. The implementation also contains support for the additional objectives described in the supplementary material.
+The experiments use `sum_of_loss`. The optimized CBS* implementation also supports `makespan` and standard permanent-arrival `SOC`; the other benchmark adapters are invoked with `sum_of_loss` for consistent comparison.
 
 ## Reproducing the unsolvable benchmark
 
-The unsolvable benchmark uses six structurally distinct classes on 10-by-10 grids. The exact class identifiers are listed in `UNSOLVABLE_CLASSES` near the top of `unsolvable_benchmark.py`.
+The six class identifiers are listed in `UNSOLVABLE_CLASSES` in `unsolvable_benchmark.py`. The reported configuration uses:
 
-The reported configuration uses:
-
-- agent counts \(k = 5, 10, \ldots, 40\);
+- 10-by-10 grids;
+- agent counts `k = 5, 10, ..., 40`;
 - five repetitions per class and agent count;
 - a 30-second wall-clock limit;
 - the sum-of-loss objective;
 - fixed seed 0.
 
-Run the complete configuration with:
+Run the reported configuration with:
 
 ```bash
 python unsolvable_benchmark.py --width 10 --height 10 --k_min 5 --k_max 40 --k_step 5 --reps 5 --time_limit 30 --algorithms "CBS*" "LaCAM*" "EPEA*" "ODrM*"
 ```
 
-To generate and save the instances without running the algorithms:
+Generate and save instances without running solvers with:
 
 ```bash
 python unsolvable_benchmark.py --k_min 5 --k_max 40 --k_step 5 --reps 5 --generate_only
 ```
 
-Useful options include:
+Important options are:
 
 ```text
 --algorithms              Algorithms to run
@@ -130,22 +120,20 @@ Useful options include:
 --instances_out           Output JSON containing generated instances
 --detailed_results_out    Per-instance and per-algorithm CSV
 --summary_results_out     Aggregated CSV
---no_timestamp            Do not append a timestamp to result filenames
+--no_timestamp            Use the exact configured output filenames
 ```
-
-The instance generator and randomized solvers use fixed seeds to make the benchmark reproducible.
 
 ## Reproducing the MovingAI benchmark
 
-`movingai_benchmark.py` is intentionally self-running. It does not require command-line arguments. Edit the configuration constants and the `CONFIG` dictionary near the top of the file, then run:
+`movingai_benchmark.py` uses the `CONFIG` dictionary near the top of the file rather than command-line arguments. Edit that dictionary and run:
 
 ```bash
 python movingai_benchmark.py
 ```
 
-The script supports official MovingAI `.map` and `.scen` files and can automatically download the required official archives when they are missing.
+The archive already includes the official `.map` and random `.scen` files required by the reported configuration. The script can also download missing official archives when `CONFIG["download_if_missing"]` is true.
 
-For the expanded supplementary evaluation, use the following maps:
+For the expanded supplementary evaluation, use:
 
 ```python
 BENCHMARK_MAPS = [
@@ -160,11 +148,7 @@ BENCHMARK_MAPS = [
     "ost003d",
     "brc202d",
 ]
-```
 
-Use all 25 random scenarios and the common agent-count range:
-
-```python
 SCENARIO_NUMBERS = list(range(1, 26))
 
 CONFIG["maps"] = BENCHMARK_MAPS.copy()
@@ -172,12 +156,7 @@ CONFIG["agent_counts"] = list(range(5, 41, 5))
 CONFIG["scenario_set"] = "random"
 CONFIG["scenario_numbers"] = SCENARIO_NUMBERS.copy()
 CONFIG["algorithms"] = [
-    "CBS",
-    "CBS*",
-    "LaCAM",
-    "LaCAM*",
-    "EPEA*",
-    "ODrM*",
+    "CBS", "CBS*", "LaCAM", "LaCAM*", "EPEA*", "ODrM*"
 ]
 CONFIG["time_limit"] = 30.0
 CONFIG["seed"] = 0
@@ -185,143 +164,80 @@ CONFIG["download_if_missing"] = True
 CONFIG["dry_run"] = False
 ```
 
-Each benchmark instance uses the first \(k\) start-goal pairs in the selected scenario file.
+Each instance uses the first `k` start-goal pairs in the selected scenario file. Set `CONFIG["dry_run"] = True` to validate and enumerate the instances without running the algorithms.
 
-To verify the data and enumerate the instances without running the algorithms, set:
-
-```python
-CONFIG["dry_run"] = True
-```
-
-The MovingAI script writes:
+The script writes:
 
 - an instance/metadata JSON file;
 - a detailed per-run CSV file;
 - an aggregated summary CSV file.
 
-Unless `CONFIG["no_timestamp"]` is set to `True`, timestamps are appended to the output filenames.
+Timestamps are appended unless `CONFIG["no_timestamp"]` is true. Saved paths are relative to the archive when possible, so generated metadata does not expose a local machine path.
 
-## Reproducing the solvable-result figures
+## Reproducing the figures
 
-The detailed CSV produced by `movingai_benchmark.py` is the input to `plot_movingai_results.py`.
+Run the notebooks from the archive root or from the `figures/` directory. They use paths relative to the archive and the included result files.
 
-Before running the plotting script, set its paths near the top of the file:
+- `figures/SolvableBenchmarksPlot.ipynb` regenerates `solvable_benchmark_results.pdf` for the three main solvable maps using scenarios 1–5.
+- `figures/AdditionalMovingAIResults.ipynb` regenerates `movingai_completed_runs.pdf` and `movingai_mean_runtime.pdf` for the ten-map, 25-scenario evaluation.
+- `figures/UnsolvableInstancesPlot.ipynb` regenerates `unsolvable_instances_results.pdf`.
+- `figures/UnsolvableInstanceClasses.ipynb`, `SwapInstance.ipynb`, `CBSInfiniteLoopExample.ipynb`, and `TRDPCounterexample.ipynb` generate the explanatory figures.
 
-```python
-CSV_PATH = Path("results/movingai_detailed_<timestamp>.csv")
-FIGURES_DIR = Path("figures")
-```
-
-Then run:
-
-```bash
-python plot_movingai_results.py
-```
-
-The script generates the completion-rate and mean-runtime figures. In the runtime aggregation, unsuccessful and timed-out runs contribute the full 30-second cutoff. A LaCAM* run with status `solution_t` returned an incumbent only when the time limit was reached; it is therefore treated as incomplete and contributes the cutoff runtime.
-
-The plotting script may also generate an auxiliary LaCAM solution-cost-gap figure. This figure is not required to reproduce the figures included in the supplementary material.
-
-For PDF figures intended for the paper, Matplotlib should embed TrueType fonts rather than Type 3 fonts:
-
-```python
-plt.rcParams.update({
-    "pdf.fonttype": 42,
-    "ps.fonttype": 42,
-})
-```
+Unsuccessful runs and runs that reach the cutoff contribute the full 30-second cutoff to the mean-runtime figures. A LaCAM* `solution_t` result contains an incumbent found by the cutoff, but the run is still treated as incomplete for completion-rate and runtime aggregation.
 
 ## Result fields and status values
 
-The detailed CSV files contain common fields such as:
+Detailed CSV files include fields such as:
 
 ```text
-instance_id
-algorithm
-status
-solved
-runtime_sec
-time_limit_sec
-final_cost
-optimal
-total_expansions
+instance_id, algorithm, status, solved, runtime_sec, time_limit_sec,
+final_cost, optimal, total_expansions
 ```
 
-CBS* additionally reports statistics including:
+CBS* also reports merge, high-level, low-level, and loop-detection statistics. Important statuses are:
 
-```text
-merges
-merge_sizes
-max_meta_agent_size
-ct_expansions
-low_level_calls
-low_level_expansions
-loop_detection_calls
-loop_detection_time_sec
-merge_low_level_expansions
-```
+- `solution`: a completed solution;
+- `solution_t`: a LaCAM* incumbent returned at the time limit;
+- `timeout`: no completed result before the wall-clock limit;
+- `no_solution`: infeasibility was established;
+- `error`: execution ended with an exception recorded in the `error` field.
 
-Important status values include:
-
-- `solution`: the run completed and returned a solution;
-- `solution_t`: LaCAM* returned an incumbent at the time limit;
-- `timeout`: the run reached the wall-clock limit without a completed result;
-- `no_solution`: the algorithm established infeasibility;
-- `error`: the run terminated with an exception, recorded in the `error` field.
-
-The `optimal` field should be used when deciding whether a returned solution is a proved optimal reference. In particular, a `solution_t` incumbent is not treated as a proved optimum.
+Use the `optimal` field when selecting a proved optimal reference. A `solution_t` incumbent is not a proved optimum.
 
 ## Reproducibility notes
 
-- All algorithms receive the same graph, starts, goals, objective, and wall-clock limit for a given instance.
+- All algorithms receive the same graph, starts, goals, sum-of-loss objective, and wall-clock limit for a given benchmark instance.
 - CBS, CBS*, EPEA*, and ODrM* are deterministic under fixed inputs and tie-breaking.
 - LaCAM and LaCAM* receive deterministic per-instance seeds.
-- Runtime values depend on the machine and operating system. The reported experiments were run sequentially on the hardware described in the supplementary material.
-- The full benchmark is computationally expensive. A small sanity check is recommended before starting the complete run.
+- Runtime values depend on the machine and operating system; the reported hardware is described in the supplementary material.
+- The full benchmark is computationally expensive. Run the sanity check before starting the complete evaluation.
 
 ## Baseline implementations
 
-The baseline modules are adaptations of the original or official implementations of LaCAM/LaCAM*, EPEA*, and ODrM*. They were modified to provide:
-
-- a common adjacency-list graph interface;
-- a common solution representation;
-- the sum-of-loss objective used in the experiments;
-- a shared wall-clock timeout;
-- reproducible random seeds where applicable;
-- detailed benchmark statistics.
-
-The supplementary material describes the provenance and algorithm-specific adaptations in more detail.
+The LaCAM/LaCAM*, EPEA*, and ODrM* modules adapt original or official implementations to a common adjacency-list interface, common path representation, sum-of-loss objective, wall-clock timeout, reproducible randomization, and benchmark-statistics interface. The supplementary material describes their provenance and algorithm-specific adaptations.
 
 ## Anonymity
 
-This archive is intended for anonymous peer review. It does not contain author-identifying information or links to a non-anonymous project repository.
+This review archive excludes version-control history, editor settings, bytecode caches, notebook checkpoints, author names, personal repository links, and absolute local paths. Restore the non-anonymous license and repository information only after anonymous review ends.
 
 ## Troubleshooting
 
 ### `ModuleNotFoundError`
 
-Run the benchmark from the archive root:
+Run commands from the archive root, not from inside `mapf_algos/`:
 
 ```bash
 cd /path/to/extracted/archive
 python movingai_benchmark.py
 ```
 
-Do not run a benchmark script from inside `mapf_algos/`.
-
 ### MovingAI files are not found
 
-Leave:
-
-```python
-CONFIG["download_if_missing"] = True
-```
-
-or set `CONFIG["benchmark_dir"]` to an existing directory containing the official `.map` and `.scen` files.
+Keep `CONFIG["download_if_missing"] = True`, or set `CONFIG["benchmark_dir"]` to a directory containing the official `.map` and `.scen` files.
 
 ### A full run takes too long
 
-First reduce the configuration, for example:
+Start with:
 
 ```python
 CONFIG["maps"] = ["random-32-32-10"]
@@ -331,8 +247,6 @@ CONFIG["algorithms"] = ["CBS*"]
 CONFIG["time_limit"] = 5.0
 ```
 
-After confirming that the output is correct, restore the reported configuration.
-
 ### Output files are overwritten
 
-By default, the benchmark scripts append timestamps. Use `--no_timestamp` for the unsolvable benchmark or set `CONFIG["no_timestamp"] = True` for the MovingAI benchmark only when exact output paths are desired.
+The benchmark scripts append timestamps by default. Use `--no_timestamp` for the unsolvable benchmark or `CONFIG["no_timestamp"] = True` for MovingAI only when exact output paths are desired.

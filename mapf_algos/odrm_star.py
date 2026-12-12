@@ -1983,13 +1983,3 @@ class ODrMStar:
 
     def _pack_solution(self, path: JointPath) -> Solution:
         return {frozenset(self.agents): path}
-
-
-__all__ = [
-    "JointConfig",
-    "JointPath",
-    "MetaAgent",
-    "ODrMStar",
-    "Solution",
-    "Vertex",
-]

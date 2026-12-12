@@ -78,7 +78,7 @@ class CTNode:
     cost: int
 
 
-class CBS:
+class CBSWithoutBypass:
     """Standard Conflict-Based Search with implementation-level optimizations.
 
     For the ``sum_of_loss`` objective, every transition costs one except a

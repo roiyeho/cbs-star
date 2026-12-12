@@ -834,20 +834,3 @@ class EPEAStar:
         if key in {"makespan", "mksp"}:
             return "makespan"
         raise ValueError("objective must be SOC/sum_of_costs")
-
-
-# Common spellings used in benchmark code.
-EPEA = EPEAStar
-EPEAstar = EPEAStar
-
-
-__all__ = [
-    "EPEA",
-    "EPEAStar",
-    "EPEAstar",
-    "JointConfig",
-    "JointPath",
-    "MetaAgent",
-    "Solution",
-    "Vertex",
-]

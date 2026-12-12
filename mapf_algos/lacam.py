@@ -985,18 +985,3 @@ class LaCAM:
         raise ValueError(
             "LaCAM and LaCAM* support only the sum-of-loss objective."
         )
-
-
-# Common aliases used in code.
-LaCAMStar = LaCAM
-
-
-__all__ = [
-    "JointConfig",
-    "JointPath",
-    "LaCAM",
-    "LaCAMStar",
-    "MetaAgent",
-    "Solution",
-    "Vertex",
-]
