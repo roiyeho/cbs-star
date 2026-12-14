@@ -65,14 +65,6 @@ SOLVER_IMPORTS = {
 }
 OPTIMAL_ALGORITHMS = {"CBS", "CBS*", "LaCAM*", "EPEA*", "ODrM*"}
 MERGE_AND_RESTART = {"CBS*": True}
-SOLVER_VARIANTS = {
-    "CBS": "CBS+BP",
-    "CBS*": "CBS*+BP+anchored-pair-restart+timeless-suffix-cache",
-    "LaCAM": "LaCAM (first feasible solution)",
-    "LaCAM*": "LaCAM* (optimal completion; timeout incumbents separate)",
-    "EPEA*": "EPEA* (sum of loss)",
-    "ODrM*": "ODrM* (sum of loss)",
-}
 OBJECTIVE = "sum_of_loss"
 SCENARIO_SET = "random"
 BASE_URL = "https://movingai.com/benchmarks/mapf"
@@ -135,7 +127,6 @@ METRIC_FIELDS = [
     "unconstrained_recheck_successes",
     "unconstrained_recheck_infeasible",
     "unconstrained_recheck_time_sec",
-    "merge_policy",
     "merge_and_restart",
     "merge_sizes",
     "merge_history",
@@ -521,7 +512,6 @@ def run_algorithm(instance, algorithm, graph, time_limit, solver_seed=0, solvers
             metrics[field] = json.dumps(metrics[field], separators=(",", ":"))
     return {
         "instance_id": instance["id"], **base, "algorithm": algorithm,
-        "solver_variant": SOLVER_VARIANTS[algorithm],
         "objective": OBJECTIVE, "time_limit_sec": time_limit, "solver_seed": solver_seed,
         "status": status, "solver_status": solver_status,
         "solved": solved, "completed": completed, "solution_found": solution_found,
@@ -759,7 +749,6 @@ def run_benchmark(config):
         "benchmark_protocol_version": 4,
         "completion_definition": "timely feasible solution for LaCAM; timely optimal solution for all other solvers; or proven infeasibility",
         "solution_found_definition": "valid returned path, including timeout incumbents and late returns; does not alone certify a result within cutoff",
-        "solver_variants": {name: SOLVER_VARIANTS[name] for name in algorithms},
         "merge_and_restart_by_algorithm": {
             name: MERGE_AND_RESTART.get(name) for name in algorithms
         },

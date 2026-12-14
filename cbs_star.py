@@ -1827,7 +1827,6 @@ class CBSStar:
                 "status": status,
                 "objective": self.objective,
                 "merge_and_restart": True,
-                "merge_policy": "anchored_recurring_pair_restart_bypass_suffix_cache",
                 # High-level work.
                 "ct_expansions": ct_expansions,
                 "high_level_expansions": ct_expansions,
