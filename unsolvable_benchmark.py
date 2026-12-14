@@ -1,16 +1,19 @@
 """Reproducible benchmark for six unsolvable MAPF instance classes.
 
-The environment generator uses one private pseudorandom stream initialized
-with seed 0. All randomized solver runs also receive the literal seed 0.
+Edit CONFIG below to configure the benchmark. Run this script without
+command-line arguments. Instance generation uses one private pseudorandom
+stream, and every randomized solver receives the same configured seed
+(default: 0). Results are written incrementally after each solver run.
+Corridor order reversal remains available as an optional stress test.
 """
 
 from __future__ import annotations
 
-import argparse
 import csv
 import math
 import json
 import hashlib
+import itertools
 import sys
 import random
 import time
@@ -28,17 +31,19 @@ from mapf_algos.odrm_star import ODrMStar
 
 Vertex = Tuple[int, int]
 
-FIXED_SEED = 0
-OBJECTIVE = "sum_of_loss"
+SCRIPT_DIR = Path(__file__).resolve().parent
 
+# Default evaluation suite (six classes).
 UNSOLVABLE_CLASSES = [
     "corridor_swap",
-    "corridor_order_reversal",
+    "capacity_limited_passing_bay",
     "scalable_cycle_transposition",
     "localized_cycle_transposition",
     "cycle_leaf_swap",
     "star_leaf_permutation",
 ]
+
+AVAILABLE_CLASSES = UNSOLVABLE_CLASSES + ["corridor_order_reversal"]
 
 ALGORITHMS = [
     "CBS*",
@@ -46,6 +51,29 @@ ALGORITHMS = [
     "EPEA*",
     "ODrM*",
 ]
+
+# ============================================================
+# Benchmark configuration
+# ============================================================
+
+CONFIG = {
+    "width": 10,
+    "height": 10,
+    "classes": UNSOLVABLE_CLASSES.copy(),
+    "agent_counts": list(range(5, 41, 5)),
+    "reps": 20,
+    "algorithms": ALGORITHMS.copy(),
+    "time_limit": 30.0,
+    "seed": 0,
+    "objective": "sum_of_loss",
+    "instances_out": SCRIPT_DIR / "results" / "unsolvable_instances.json",
+    "detailed_results_out": SCRIPT_DIR / "results" / "unsolvable_benchmark_detailed.csv",
+    "summary_results_out": SCRIPT_DIR / "results" / "unsolvable_benchmark_summary.csv",
+    "generate_only": False,
+    # False creates timestamped output files; True uses the exact paths above.
+    "no_timestamp": False,
+}
+
 
 def all_cells(width: int, height: int) -> Set[Vertex]:
     return {(x, y) for x in range(width) for y in range(height)}
@@ -420,6 +448,93 @@ def make_corridor_swap(
         seed=seed,
         core_agents=core_agents,
     )
+
+def make_capacity_limited_passing_bay(
+    width: int,
+    height: int,
+    k: int,
+    rng: random.Random,
+    instance_id: str,
+    rep: int,
+    seed: int,
+) -> dict:
+    """Five-agent dead-end corridor with a capacity-limited passing bay.
+
+    The core is a five-cell corridor (positions 1 through 5) attached to
+    a junction at position 0 with two additional leaf vertices. Agents
+    1 through 5 occupy the corridor; agents 4 and 5 exchange goals and
+    the other three retain their starts. The three cells outside the
+    corridor cannot accommodate the four agents ahead of agent 5, so
+    the required reversal is impossible. Isolated stationary distractors
+    increase the total agent count without altering the unsolvable core.
+
+    Enumerate all orientations and translations that leave sufficient
+    space for isolated bystanders. Sample placements and distractors
+    using the shared environment random-number stream.
+    """
+    if k < 5:
+        raise ValueError("capacity_limited_passing_bay requires k >= 5")
+
+    core = {(0, -1), (0, 0), (0, 1)} | {(i, 0) for i in range(1, 6)}
+    options = []
+    for swap, sx, sy in itertools.product((False, True), (-1, 1), (-1, 1)):
+        def orient(v: Vertex) -> Vertex:
+            x, y = v if not swap else (v[1], v[0])
+            return sx * x, sy * y
+
+        oriented = {orient(v) for v in core}
+        min_x = min(x for x, _ in oriented)
+        max_x = max(x for x, _ in oriented)
+        min_y = min(y for _, y in oriented)
+        max_y = max(y for _, y in oriented)
+
+        for dx in range(-min_x, width - max_x):
+            for dy in range(-min_y, height - max_y):
+                mapping = {
+                    v: (orient(v)[0] + dx, orient(v)[1] + dy)
+                    for v in core
+                }
+                free = set(mapping.values())
+                forbidden = free | {u for v in free for u in neighbors4(v)}
+                available = sorted(all_cells(width, height) - forbidden)
+                # Use a single checkerboard parity, exactly as in the pilot.
+                candidates = max(
+                    ([v for v in available if sum(v) % 2 == p] for p in (0, 1)),
+                    key=len,
+                )
+                if len(candidates) >= k - 5:
+                    options.append((mapping, candidates))
+
+    if not options:
+        raise ValueError(
+            f"No capacity-limited passing bay with {k} agents fits "
+            f"on a {width}x{height} grid"
+        )
+
+    mapping, candidates = rng.choice(options)
+    rng.shuffle(candidates)
+    free = set(mapping.values())
+    starts = {a: mapping[(a, 0)] for a in range(1, 6)}
+    goals = dict(starts)
+    goals[4], goals[5] = goals[5], goals[4]
+
+    for a, v in enumerate(candidates[:k - 5], start=6):
+        free.add(v)
+        starts[a] = goals[a] = v
+
+    return make_instance_dict(
+        instance_id=instance_id,
+        cls_name="capacity_limited_passing_bay",
+        width=width,
+        height=height,
+        free=free,
+        starts=starts,
+        goals=goals,
+        rep=rep,
+        seed=seed,
+        core_agents=list(range(1, 6)),
+    )
+
 
 def make_corridor_order_reversal(
     width: int,
@@ -1128,6 +1243,7 @@ def generate_unsolvable_instance(
 ) -> dict:
     generators = {
         "corridor_swap": make_corridor_swap,
+        "capacity_limited_passing_bay": make_capacity_limited_passing_bay,
         "corridor_order_reversal": make_corridor_order_reversal,
         "scalable_cycle_transposition": make_scalable_cycle_transposition,
         "localized_cycle_transposition": make_localized_cycle_transposition,
@@ -1147,7 +1263,7 @@ def generate_unsolvable_instance(
         rng=rng,
         instance_id=instance_id,
         rep=rep,
-        seed=FIXED_SEED,
+        seed=CONFIG["seed"],
     )
 
 
@@ -1189,13 +1305,13 @@ def build_solver(
     """Construct one solver with the fixed benchmark configuration."""
     # Reset the global RNG too, in case an implementation uses it internally.
     # LaCAM additionally receives its own explicit private seed below.
-    random.seed(FIXED_SEED)
+    random.seed(CONFIG["seed"])
 
     common = {
         "graph": graph,
         "starts": starts,
         "goals": goals,
-        "objective": OBJECTIVE,
+        "objective": CONFIG["objective"],
         "max_runtime_sec": time_limit_sec,
     }
 
@@ -1207,7 +1323,7 @@ def build_solver(
         return LaCAM(
             **common,
             algorithm="lacam" if algorithm_name == "LaCAM" else "lacam_star",
-            seed=FIXED_SEED,
+            seed=CONFIG["seed"],
         )
     if algorithm_name == "EPEA*":
         return EPEAStar(**common)
@@ -1263,9 +1379,9 @@ def run_algorithm(
             "unsolvable_class": instance["unsolvable_class"],
             "k": instance["num_agents"],
             "rep": instance["rep"],
-            "environment_seed": FIXED_SEED,
-            "solver_seed": FIXED_SEED,
-            "objective": OBJECTIVE,
+            "environment_seed": CONFIG["seed"],
+            "solver_seed": CONFIG["seed"],
+            "objective": CONFIG["objective"],
             "algorithm": algorithm_name,
             "status": status,
             "solver_status": solver_status,
@@ -1334,9 +1450,9 @@ def run_algorithm(
             "unsolvable_class": instance["unsolvable_class"],
             "k": instance["num_agents"],
             "rep": instance["rep"],
-            "environment_seed": FIXED_SEED,
-            "solver_seed": FIXED_SEED,
-            "objective": OBJECTIVE,
+            "environment_seed": CONFIG["seed"],
+            "solver_seed": CONFIG["seed"],
+            "objective": CONFIG["objective"],
             "algorithm": algorithm_name,
             "status": "error",
             "solver_status": "error",
@@ -1500,133 +1616,120 @@ def print_result(row: dict) -> None:
 # Main
 # ============================================================
 
-def main() -> None:
-    parser = argparse.ArgumentParser(
-        description="Run the six-class reproducible unsolvable MAPF benchmark."
-    )
-    parser.add_argument("--width", type=int, default=10)
-    parser.add_argument("--height", type=int, default=10)
-    parser.add_argument("--k_min", type=int, default=5)
-    parser.add_argument("--k_max", type=int, default=40)
-    parser.add_argument("--k_step", type=int, default=5)
-    parser.add_argument("--reps", type=int, default=10)
-    parser.add_argument("--time_limit", type=float, default=30.0)
-    parser.add_argument(
-        "--algorithms",
-        nargs="+",
-        choices=ALGORITHMS,
-        default=ALGORITHMS,
-    )
-    parser.add_argument(
-        "--instances_out",
-        type=Path,
-        default=Path("results/unsolvable_instances.json"),
-    )
-    parser.add_argument(
-        "--detailed_results_out",
-        type=Path,
-        default=Path("results/unsolvable_benchmark_detailed.csv"),
-    )
-    parser.add_argument(
-        "--summary_results_out",
-        type=Path,
-        default=Path("results/unsolvable_benchmark_summary.csv"),
-    )
-    parser.add_argument("--generate_only", action="store_true")
-    parser.add_argument(
-        "--no_timestamp",
-        action="store_true",
-        help="Write result CSVs to the exact configured paths.",
-    )
-    args = parser.parse_args()
+def generate_benchmark_instances(
+    classes: Sequence[str],
+    width: int,
+    height: int,
+    k_values: Sequence[int],
+    reps: int,
+) -> List[dict]:
+    """Generate selected instances from a single seeded environment stream."""
+    environment_rng = random.Random(CONFIG["seed"])
+    instances: List[dict] = []
+    for cls_name in classes:
+        for k in k_values:
+            for rep in range(reps):
+                instances.append(generate_unsolvable_instance(
+                    cls_name=cls_name,
+                    width=width,
+                    height=height,
+                    k=k,
+                    rng=environment_rng,
+                    instance_id=f"{cls_name}_k{k}_rep{rep}",
+                    rep=rep,
+                ))
+    return instances
 
-    if args.width != 10 or args.height != 10:
+
+def main() -> None:
+    if CONFIG["width"] != 10 or CONFIG["height"] != 10:
         print(
             "Warning: the six generators were designed for 10x10 maps; "
             "other sizes may not support every configured k."
         )
 
-    if args.k_min <= 0 or args.k_step <= 0 or args.k_max < args.k_min:
-        raise ValueError("Invalid k range")
-    if args.reps <= 0:
+    if CONFIG["width"] <= 0 or CONFIG["height"] <= 0:
+        raise ValueError("Grid dimensions must be positive")
+    if not CONFIG["agent_counts"] or any(
+        not isinstance(k, int) or k <= 0 for k in CONFIG["agent_counts"]
+    ):
+        raise ValueError("agent_counts must contain positive integers")
+    if len(set(CONFIG["agent_counts"])) != len(CONFIG["agent_counts"]):
+        raise ValueError("agent_counts must not contain duplicates")
+    if CONFIG["reps"] <= 0:
         raise ValueError("reps must be positive")
-    if not math.isfinite(args.time_limit) or args.time_limit <= 0:
+    if not math.isfinite(CONFIG["time_limit"]) or CONFIG["time_limit"] <= 0:
         raise ValueError("time_limit must be positive")
 
-    # One private environment stream, seeded exactly once with 0. This yields
-    # distinct repetitions while making the complete fixed benchmark repeatable.
-    environment_rng = random.Random(FIXED_SEED)
-    k_values = list(range(args.k_min, args.k_max + 1, args.k_step))
-
-    instances: List[dict] = []
-    for cls_name in UNSOLVABLE_CLASSES:
-        for k in k_values:
-            for rep in range(args.reps):
-                instance_id = f"{cls_name}_k{k}_rep{rep}"
-                instance = generate_unsolvable_instance(
-                    cls_name=cls_name,
-                    width=args.width,
-                    height=args.height,
-                    k=k,
-                    rng=environment_rng,
-                    instance_id=instance_id,
-                    rep=rep,
-                )
-                instances.append(instance)
-                print(f"Generated {instance_id}")
+    # De-duplicate class selections while respecting their configured order.
+    classes = list(dict.fromkeys(CONFIG["classes"]))
+    if not classes or any(name not in AVAILABLE_CLASSES for name in classes):
+        raise ValueError(f"classes must be selected from {AVAILABLE_CLASSES}")
+    algorithms = list(dict.fromkeys(CONFIG["algorithms"]))
+    if not algorithms or any(name not in ALGORITHMS for name in algorithms):
+        raise ValueError(f"algorithms must be selected from {ALGORITHMS}")
+    k_values = list(CONFIG["agent_counts"])
+    instances = generate_benchmark_instances(
+        classes, CONFIG["width"], CONFIG["height"], k_values, CONFIG["reps"]
+    )
+    for instance in instances:
+        print(f"Generated {instance['id']}")
 
     instance_payload = {
-        "benchmark": "six-class unsolvable MAPF benchmark",
-        "classes": UNSOLVABLE_CLASSES,
-        "environment_seed": FIXED_SEED,
-        "solver_seed": FIXED_SEED,
-        "objective": OBJECTIVE,
-        "width": args.width,
-        "height": args.height,
+        "benchmark": "unsolvable MAPF benchmark",
+        "benchmark_protocol_version": 3,
+        "classes": classes,
+        "environment_seed": CONFIG["seed"],
+        "solver_seed": CONFIG["seed"],
+        "objective": CONFIG["objective"],
+        "width": CONFIG["width"],
+        "height": CONFIG["height"],
         "k_values": k_values,
-        "repetitions": args.reps,
-        "instance_generation_order": "class, then k, then repetition",
+        "repetitions": CONFIG["reps"],
+        "instance_generation_order": "selected class, then k, then repetition",
         "instances": instances,
     }
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-    instance_path = args.instances_out if args.no_timestamp else add_timestamp(args.instances_out, timestamp)
+    instances_out = Path(CONFIG["instances_out"])
+    instance_path = instances_out if CONFIG["no_timestamp"] else add_timestamp(instances_out, timestamp)
     source_files = ["cbs.py", "cbs_star.py", "mapf_algos/lacam.py", "mapf_algos/epea_star.py", "mapf_algos/odrm_star.py", "unsolvable_benchmark.py"]
-    root = Path(__file__).resolve().parent
+    root = SCRIPT_DIR
     instance_payload.update(
-        algorithms=args.algorithms, time_limit_sec=args.time_limit,
+        algorithms=algorithms, time_limit_sec=CONFIG["time_limit"],
         python_version=sys.version,
         source_sha256={name: hashlib.sha256((root / name).read_bytes()).hexdigest() for name in source_files},
     )
     write_json(instance_payload, instance_path)
     print(f"\nSaved {len(instances)} instances to {instance_path}")
 
-    if args.generate_only:
+    if CONFIG["generate_only"]:
         return
 
+    detailed_out = Path(CONFIG["detailed_results_out"])
+    summary_out = Path(CONFIG["summary_results_out"])
+    detailed_path = detailed_out if CONFIG["no_timestamp"] else add_timestamp(detailed_out, timestamp)
+    summary_path = summary_out if CONFIG["no_timestamp"] else add_timestamp(summary_out, timestamp)
+
     results: List[dict] = []
-    for instance in instances:
-        print(f"\nInstance {instance['id']}")
-        for algorithm_name in args.algorithms:
-            row = run_algorithm(
-                instance=instance,
-                algorithm_name=algorithm_name,
-                time_limit_sec=args.time_limit,
-            )
-            results.append(row)
-            print_result(row)
+    detailed_path.parent.mkdir(parents=True, exist_ok=True)
+    with detailed_path.open("w", newline="", encoding="utf-8") as file:
+        writer = None
+        for instance in instances:
+            print(f"\nInstance {instance['id']}")
+            for algorithm_name in algorithms:
+                row = run_algorithm(
+                    instance=instance,
+                    algorithm_name=algorithm_name,
+                    time_limit_sec=CONFIG["time_limit"],
+                )
+                if writer is None:
+                    writer = csv.DictWriter(file, fieldnames=list(row.keys()))
+                    writer.writeheader()
+                writer.writerow(row)
+                file.flush()
+                results.append(row)
+                print_result(row)
 
-    detailed_path = (
-        args.detailed_results_out
-        if args.no_timestamp
-        else add_timestamp(args.detailed_results_out, timestamp)
-    )
-    summary_path = (
-        args.summary_results_out
-        if args.no_timestamp
-        else add_timestamp(args.summary_results_out, timestamp)
-    )
-
-    write_csv(results, detailed_path)
     write_csv(summarize_results(results), summary_path)
     print(f"\nDetailed results written to {detailed_path}")
     print(f"Summary results written to {summary_path}")
