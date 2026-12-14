@@ -1,14 +1,17 @@
-from __future__ import annotations
-
 """Reproducible benchmark for six unsolvable MAPF instance classes.
 
 The environment generator uses one private pseudorandom stream initialized
 with seed 0. All randomized solver runs also receive the literal seed 0.
 """
 
+from __future__ import annotations
+
 import argparse
 import csv
+import math
 import json
+import hashlib
+import sys
 import random
 import time
 from collections import deque
@@ -16,12 +19,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
-from cbs_optimized_old import CBS
-#from cbs_star_basic import CBSStar
-from cbs_star_optimized import CBSStar
+from cbs import CBS
+from cbs_star import CBSStar
 from mapf_algos.lacam import LaCAM
 from mapf_algos.epea_star import EPEAStar
-from mapf_algos.odrm_star_old import ODrMStar
+from mapf_algos.odrm_star import ODrMStar
 
 
 Vertex = Tuple[int, int]
@@ -39,9 +41,7 @@ UNSOLVABLE_CLASSES = [
 ]
 
 ALGORITHMS = [
-    #"CBS",
     "CBS*",
-    #"LaCAM",
     "LaCAM*",
     "EPEA*",
     "ODrM*",
@@ -1236,8 +1236,27 @@ def run_algorithm(
             goals=goals,
             time_limit_sec=time_limit_sec,
         )
-        solution, info = solver.solve()
+        initialization_sec = time.perf_counter() - started
+        remaining = time_limit_sec - initialization_sec
+        if remaining > 0:
+            solver.max_runtime_sec = remaining
+            solution, info = solver.solve()
+        else:
+            solution, info = None, {"status": "timeout"}
         runtime = time.perf_counter() - started
+        solver_status = info.get("status")
+        status = solver_status
+        if runtime >= time_limit_sec or solver_status in {"timeout", "solution_t", "solution_timeout", "timeout_with_incumbent"} or info.get("timed_out") is True:
+            status = "timeout"
+        if solution is not None:
+            raise ValueError("Solver returned a path for an instance constructed to be unsolvable")
+        if status not in {"timeout", "no_solution", "no_solution_at_root"}:
+            raise ValueError(f"Unexpected solver status: {solver_status}")
+        proved = status in {"no_solution", "no_solution_at_root"}
+        if proved and info.get("optimal") is not True:
+            # CBS root failure is also an exact infeasibility certificate.
+            if not (algorithm_name == "CBS" and status == "no_solution_at_root"):
+                raise ValueError("Infeasibility was not certified")
 
         row = {
             "instance_id": instance["id"],
@@ -1248,9 +1267,15 @@ def run_algorithm(
             "solver_seed": FIXED_SEED,
             "objective": OBJECTIVE,
             "algorithm": algorithm_name,
-            "status": info.get("status"),
-            "solved": solution is not None,
+            "status": status,
+            "solver_status": solver_status,
+            "solved": False,
+            "completed": proved,
+            "infeasibility_proved": proved,
+            "time_limit_sec": time_limit_sec,
             "runtime_sec": runtime,
+            "initialization_sec": initialization_sec,
+            "capped_runtime_sec": runtime if proved else time_limit_sec,
             "ct_expansions": info.get("ct_expansions"),
             "high_level_iterations": info.get("high_level_iterations"),
             "generated": info.get("generated"),
@@ -1314,8 +1339,14 @@ def run_algorithm(
             "objective": OBJECTIVE,
             "algorithm": algorithm_name,
             "status": "error",
+            "solver_status": "error",
             "solved": False,
+            "completed": False,
+            "infeasibility_proved": False,
+            "time_limit_sec": time_limit_sec,
             "runtime_sec": runtime,
+            "initialization_sec": None,
+            "capped_runtime_sec": time_limit_sec,
             "ct_expansions": None,
             "high_level_iterations": None,
             "generated": None,
@@ -1420,8 +1451,9 @@ def summarize_results(results: Sequence[dict]) -> List[dict]:
                 "timeout" in str(row.get("status", "")).lower() for row in rows
             )
             out[f"{prefix} errors"] = sum(row.get("status") == "error" for row in rows)
+            out[f"{prefix} completed"] = sum(row.get("completed", False) for row in rows)
             out[f"{prefix} mean runtime"] = mean_ignore_none(
-                [row.get("runtime_sec") for row in rows]
+                [row.get("capped_runtime_sec") for row in rows]
             )
             out[f"{prefix} mean total expansions"] = mean_ignore_none(
                 [row.get("total_expansions") for row in rows]
@@ -1478,7 +1510,6 @@ def main() -> None:
     parser.add_argument("--k_max", type=int, default=40)
     parser.add_argument("--k_step", type=int, default=5)
     parser.add_argument("--reps", type=int, default=10)
-    #parser.add_argument("--reps", type=int, default=1)
     parser.add_argument("--time_limit", type=float, default=30.0)
     parser.add_argument(
         "--algorithms",
@@ -1489,7 +1520,7 @@ def main() -> None:
     parser.add_argument(
         "--instances_out",
         type=Path,
-        default=Path("data/unsolvable_instances.json"),
+        default=Path("results/unsolvable_instances.json"),
     )
     parser.add_argument(
         "--detailed_results_out",
@@ -1519,7 +1550,7 @@ def main() -> None:
         raise ValueError("Invalid k range")
     if args.reps <= 0:
         raise ValueError("reps must be positive")
-    if args.time_limit <= 0:
+    if not math.isfinite(args.time_limit) or args.time_limit <= 0:
         raise ValueError("time_limit must be positive")
 
     # One private environment stream, seeded exactly once with 0. This yields
@@ -1557,8 +1588,17 @@ def main() -> None:
         "instance_generation_order": "class, then k, then repetition",
         "instances": instances,
     }
-    write_json(instance_payload, args.instances_out)
-    print(f"\nSaved {len(instances)} instances to {args.instances_out}")
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    instance_path = args.instances_out if args.no_timestamp else add_timestamp(args.instances_out, timestamp)
+    source_files = ["cbs.py", "cbs_star.py", "mapf_algos/lacam.py", "mapf_algos/epea_star.py", "mapf_algos/odrm_star.py", "unsolvable_benchmark.py"]
+    root = Path(__file__).resolve().parent
+    instance_payload.update(
+        algorithms=args.algorithms, time_limit_sec=args.time_limit,
+        python_version=sys.version,
+        source_sha256={name: hashlib.sha256((root / name).read_bytes()).hexdigest() for name in source_files},
+    )
+    write_json(instance_payload, instance_path)
+    print(f"\nSaved {len(instances)} instances to {instance_path}")
 
     if args.generate_only:
         return
@@ -1575,7 +1615,6 @@ def main() -> None:
             results.append(row)
             print_result(row)
 
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     detailed_path = (
         args.detailed_results_out
         if args.no_timestamp

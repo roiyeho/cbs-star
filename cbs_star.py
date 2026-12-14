@@ -1,8 +1,4 @@
-"""CBS* with anchored merge evidence, helpful bypasses, and suffix reuse.
-
-The recommended configuration uses merge-and-restart (the default). Local
-merging remains available through merge_and_restart=False.
-"""
+"""Complete CBS with recurring joint-loop detection, bypasses and merge-and-restart."""
 
 from __future__ import annotations
 
@@ -100,14 +96,13 @@ class CTNode:
     C: FrozenSet[Constraint]
     Pi: Dict[MetaAgent, InternalPath]
     cost: int
-    m_new: Optional[MetaAgent] = None
     # Earliest conflict time at an ordinary CBS split for each spatial
     # signature on this branch since its last merge. Never mutated in place.
     conflict_history: Dict[ConflictSignature, int] = field(default_factory=dict)
 
 
 class CBSStar:
-    """Complete CBS with early helpful bypasses and configurable merging.
+    """Complete CBS with early helpful bypasses and merge-and-restart.
 
     At a conflicting CT node, inspect only the two meta-agents involved
     in the earliest conflict. Merge them only if the same spatial conflict
@@ -115,7 +110,7 @@ class CBSStar:
     AND their joint configuration repeats in the conflict-free prefix
     at or after the earliest recorded split time for that same signature.
     Otherwise use ordinary CBS splitting. Any repeated configuration
-    qualifies, including goal waiting. No m_new restriction is applied.
+    qualifies, including goal waiting.
 
     Before splitting OR merging, try the two ordinary CBS child replans. If an
     existing group's alternative path has the same objective cost and reduces
@@ -125,17 +120,9 @@ class CBSStar:
     merge rule or the ordinary CBS split. Two certified infeasible children
     instead prove this CT branch infeasible. There is no threshold B.
 
-    With merge_and_restart=True (default), a triggered merge permanently
-    coarsens the global partition and restarts from the original starts with
+    A triggered merge permanently coarsens the global partition and restarts from the original starts with
     no CBS constraints. There are at most len(agents) - 1 global merges.
-    With merge_and_restart=False, a merge instead coarsens only the current
-    branch, retaining its constraints and the rest of OPEN. The merged group
-    is replanned optimally and a single successor is inserted. On constrained
-    failure, an unconstrained recheck can certify global infeasibility;
-    otherwise only that branch is pruned. There are at most len(agents) - 1
-    merges per branch.
-    In either mode, split history is reset after a merge. The low-level
-    solvers, cost ordering, cache, bypass rule, and time budget are shared.
+    Split history is reset after each merge.
     """
 
     def __init__(
@@ -169,7 +156,8 @@ class CBSStar:
             raise ValueError(f"Unknown objective {objective!r}; expected {valid}.")
         self.objective = aliases[objective_key]
         self.max_runtime_sec = max_runtime_sec
-        self.merge_and_restart = merge_and_restart
+        if not merge_and_restart:
+            raise ValueError("CBS* uses merge-and-restart; local merging is not part of this release.")
 
         # Include vertices that appear only as neighbors so every vertex has
         # an explicit adjacency-list entry.
@@ -266,16 +254,6 @@ class CBSStar:
     def _loc_internal(path: InternalPath, t: int) -> Hashable:
         """Return the path location at ``t``, extending the final location forever."""
         return path[t] if t < len(path) else path[-1]
-
-    def _internal_goal(self, m: MetaAgent) -> Hashable:
-        """Return the goal in the internal singleton or joint representation."""
-        if len(m) == 1:
-            return self.goals[next(iter(m))]
-        return self._q_goal(m)
-
-    def _max_final_time(self, Pi: Dict[MetaAgent, InternalPath]) -> int:
-        """Return the latest explicit final time among the current paths."""
-        return max((len(path) - 1 for path in Pi.values()), default=0)
 
     def delta(self, m: MetaAgent, q: JointConfig, q_next: JointConfig) -> int:
         """Return an additive transition cost for non-SOC objectives."""
@@ -1652,14 +1630,9 @@ class CBSStar:
     def solve(self, verbose: bool = False):
         """Run CBS-Star and return ``(solution, statistics)``.
 
-        ``merges`` counts attempted merge operations, including those whose
-        joint replanning fails or times out. In restart mode these are global
-        partition changes; in local mode they are branch-local attempts and
-        their total across the tree may exceed len(agents) - 1. ``restarts``
-        counts successfully constructed replacement roots (zero in local
-        mode). Joint searches are counted separately. All work counters
-        accumulate across the entire solve. In local mode, final_partition
-        describes the returned solution, or is None if no solution is returned.
+        ``merges`` counts attempted global merges, including those whose
+        joint search fails or times out. ``restarts`` counts successfully
+        constructed replacement roots. All counters accumulate across the solve.
 
         Expansion counters are reported at two distinct search levels:
 
@@ -1703,16 +1676,11 @@ class CBSStar:
         discarded_ct_nodes = 0
         merge_replan_successes = 0
         merge_replan_failures = 0
-        unconstrained_recheck_calls = 0
-        unconstrained_recheck_successes = 0
-        unconstrained_recheck_infeasible = 0
-        unconstrained_recheck_time_sec = 0.0
         merge_sizes: List[int] = []
         max_meta_agent_size = max((len(m) for m in partition), default=0)
         merge_history: List[Dict[str, object]] = []
         bypass_attempts = 0
         bypass_successes = 0
-        bypass_merge_deferrals = 0
         merge_opportunities = 0
         bypass_dead_end_prunes = 0
         bypass_conflict_count_calls = 0
@@ -1858,12 +1826,8 @@ class CBSStar:
             return {
                 "status": status,
                 "objective": self.objective,
-                "merge_and_restart": self.merge_and_restart,
-                "merge_policy": (
-                    "anchored_recurring_pair_restart_bypass_suffix_cache"
-                    if self.merge_and_restart
-                    else "anchored_recurring_pair_local_bypass_suffix_cache"
-                ),
+                "merge_and_restart": True,
+                "merge_policy": "anchored_recurring_pair_restart_bypass_suffix_cache",
                 # High-level work.
                 "ct_expansions": ct_expansions,
                 "high_level_expansions": ct_expansions,
@@ -1875,21 +1839,14 @@ class CBSStar:
                     sorted(sorted(m) for m in solution_partition)
                     if solution_partition is not None
                     else sorted(sorted(m) for m in partition)
-                    if self.merge_and_restart
-                    else None
                 ),
                 "merge_history": [dict(event) for event in merge_history],
                 "merge_replan_successes": merge_replan_successes,
                 "merge_replan_failures": merge_replan_failures,
-                "unconstrained_recheck_calls": unconstrained_recheck_calls,
-                "unconstrained_recheck_successes": unconstrained_recheck_successes,
-                "unconstrained_recheck_infeasible": unconstrained_recheck_infeasible,
-                "unconstrained_recheck_time_sec": unconstrained_recheck_time_sec,
                 "merge_sizes": list(merge_sizes),
                 "max_meta_agent_size": max_meta_agent_size,
                 "bypass_attempts": bypass_attempts,
                 "bypass_successes": bypass_successes,
-                "bypass_merge_deferrals": bypass_merge_deferrals,
                 "merge_opportunities": merge_opportunities,
                 "bypass_dead_end_prunes": bypass_dead_end_prunes,
                 "bypass_low_level_calls": bypass_low_level_calls,
@@ -1961,7 +1918,7 @@ class CBSStar:
             C=root_C,
             Pi=root_Pi,
             cost=self._internal_solution_cost(root_Pi),
-            m_new=None,
+
         )
 
         OPEN = []
@@ -2000,31 +1957,10 @@ class CBSStar:
                 info["optimal"] = True
                 return self._export_solution(N.Pi), info
 
-            # Require a strictly later occurrence of a spatial conflict
-            # already selected on this branch. A repeat at the same time
-            # is not sufficient. No history from sibling branches is used.
-            signature = self.spatial_conflict_signature(chi)
-            earlier_time = N.conflict_history.get(signature)
-            recurring = earlier_time is not None and earlier_time < chi.time
-
-            S = frozenset()
-            if recurring:
-                loop_detection_calls += 1
-                detection_started = time.perf_counter()
-                S = self.detect_joint_loop(N.Pi, N.M, chi, earlier_time)
-                loop_detection_time_sec += (
-                    time.perf_counter() - detection_started
-                )
-
-            if self.timed_out(deadline):
-                return None, make_info("timeout")
-
             # Try a same-cost path repair before either branching or merging.
             # Trial constraints guide a low-level search; they MUST NOT be
             # retained if its path is adopted at N. A successful repair keeps
             # all earlier split history, without adding a new split event.
-            if len(S) == 2:
-                merge_opportunities += 1
             bypass_attempts += 1
             try:
                 old_conflicts = counted_conflicts(N.Pi)
@@ -2060,7 +1996,7 @@ class CBSStar:
                     continue
                 repaired = CTNode(
                     M=N.M, C=N.C, Pi=candidate, cost=N.cost,
-                    m_new=group, conflict_history=N.conflict_history,
+                    conflict_history=N.conflict_history,
                 )
                 # This is a replacement for the already minimum-cost
                 # node. Process it before other equal-cost nodes; strict
@@ -2068,8 +2004,6 @@ class CBSStar:
                 heapq.heappush(OPEN, (repaired.cost, -next(counter), repaired))
                 generated += 1
                 bypass_successes += 1
-                if len(S) == 2:
-                    bypass_merge_deferrals += 1
                 bypassed = True
                 if verbose:
                     log.append(
@@ -2090,88 +2024,27 @@ class CBSStar:
             if self.timed_out(deadline):
                 return None, make_info("timeout")
 
-            if len(S) == 2 and not self.merge_and_restart:
-                # Coarsen only this node's partition. Other live CT nodes
-                # retain their own constraints, paths, and partitions.
-                merged = frozenset().union(*S)
-                new_M = (N.M - S) | {merged}
-                merges += 1
-                merge_sizes.append(len(merged))
-                max_meta_agent_size = max(max_meta_agent_size, len(merged))
-                event: Dict[str, object] = {
-                    "merge_number": merges,
-                    "groups_before": sorted(sorted(m) for m in S),
-                    "merged_group": sorted(merged),
-                    "partition_after": sorted(sorted(m) for m in new_M),
-                    "conflict_kind": chi.kind,
-                    "conflict_time": chi.time,
-                    "earlier_conflict_time": earlier_time,
-                    "ct_expansions": ct_expansions,
-                    "discarded_ct_nodes": 0,
-                    "status": "planning",
-                }
-                merge_history.append(event)
+            # Require a strictly later occurrence of a spatial conflict
+            # already selected on this branch. A repeat at the same time
+            # is not sufficient. No history from sibling branches is used.
+            signature = self.spatial_conflict_signature(chi)
+            earlier_time = N.conflict_history.get(signature)
+            recurring = earlier_time is not None and earlier_time < chi.time
 
-                # Keep all constraints, including constraints on agents that
-                # now belong to the same meta-agent. Dropping constraints
-                # would change the region represented by this CT node.
-                new_path, status = run_low_level(merged, N.C, "merge")
-                if status == "timeout":
-                    event["status"] = "timeout"
-                    return None, make_info("timeout")
-                if new_path is None:
-                    # This failure certifies only the current CT region.
-                    # The original algorithm also checks the same group with
-                    # no CBS constraints: failure there rules out every global
-                    # solution. The ordinary cache reuses completed rechecks.
-                    merge_replan_failures += 1
-                    event["status"] = "infeasible"
-                    unconstrained_recheck_calls += 1
-                    recheck_started = time.perf_counter()
-                    unconstrained, recheck_status = run_low_level(
-                        merged, root_C, "merge"
-                    )
-                    unconstrained_recheck_time_sec += (
-                        time.perf_counter() - recheck_started
-                    )
-                    if recheck_status == "timeout":
-                        event["status"] = "unconstrained_recheck_timeout"
-                        return None, make_info("timeout")
-                    if unconstrained is None:
-                        unconstrained_recheck_infeasible += 1
-                        event["status"] = "unconstrained_infeasible"
-                        info = make_info("no_solution")
-                        info["optimal"] = True
-                        return None, info
-                    unconstrained_recheck_successes += 1
-                    if verbose:
-                        log.append(f"  local merge {sorted(merged)} infeasible; prune branch")
-                    continue
-
-                merge_replan_successes += 1
-                new_Pi = {m: path for m, path in N.Pi.items() if m not in S}
-                new_Pi[merged] = new_path
-                child = CTNode(
-                    M=new_M,
-                    C=N.C,
-                    Pi=new_Pi,
-                    cost=self._internal_solution_cost(new_Pi),
-                    m_new=merged,
-                    # Reset history for the new fixed-partition segment.
-                    conflict_history={},
+            S = frozenset()
+            if recurring:
+                loop_detection_calls += 1
+                detection_started = time.perf_counter()
+                S = self.detect_joint_loop(N.Pi, N.M, chi, earlier_time)
+                loop_detection_time_sec += (
+                    time.perf_counter() - detection_started
                 )
-                heapq.heappush(OPEN, (child.cost, next(counter), child))
-                generated += 1
-                event["status"] = "merged"
-                if verbose:
-                    log.append(
-                        f"  recurring conflict {chi} (earlier time={earlier_time}); "
-                        f"prefix loop; local merge {event['groups_before']} -> "
-                        f"{sorted(merged)}, keep |C|={len(N.C)}, cost={child.cost}"
-                    )
-                continue
+
+            if self.timed_out(deadline):
+                return None, make_info("timeout")
 
             if len(S) == 2:
+                merge_opportunities += 1
                 merged = frozenset().union(*S)
                 # Every live node belongs to the current global partition.
                 # Commit the coarsening once, before planning the new root.
@@ -2244,7 +2117,7 @@ class CBSStar:
                     C=root_C,
                     Pi=new_Pi,
                     cost=self._internal_solution_cost(new_Pi),
-                    m_new=None,
+
                     conflict_history={},
                 )
                 heapq.heappush(OPEN, (root.cost, next(counter), root))
@@ -2317,7 +2190,7 @@ class CBSStar:
                     C=child_C,
                     Pi=child_Pi,
                     cost=child_cost,
-                    m_new=m_a,
+
                     conflict_history=child_history,
                 )
 

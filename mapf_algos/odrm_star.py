@@ -1439,47 +1439,40 @@ class mstar_node(object):
         return self.forwards_extend_path(path)
 
     def backtrack_path(self, path=None, prev=None):
-        """Finds the path that leads up to this node,  updating
-        forwards_ptr so that we can recover this path quickly,  only
-        returns standard nodes
-
-        path - current reconstructed path for use in recusion, must
-               start as None
-        prev - pointer to the last node visited by backtrack_path, used
-               to update forwards_ptr to record the best paths to the
-               goal
-        """
+        """Reconstruct the prefix and update cached forward pointers iteratively."""
         if path is None:
             path = []
-        if prev is not None:
-            self.forwards_ptr = prev
-            if isinstance(self.h, tuple):
-                # Needed for constrained od_mstar,  and don't feel like
-                # coming up with a better solution for now
-                self.h = (prev.h[0] + prev.cost[0] - self.cost[0], self.h[1])
-            else:
-                self.h = prev.h + (prev.cost - self.cost)
-        if self.standard_node:
-            assert self.coord not in path
-            path.insert(0, self.coord)
-        if self.back_ptr == self:
-            # Done so that it cannot terminate on a node that wasn't
-            # properly initialized
-            return path
-        return self.back_ptr.backtrack_path(path, self)
+        node = self
+        seen = set()
+        while True:
+            if node in seen:
+                raise RuntimeError("Cycle in ODrM* back pointers")
+            seen.add(node)
+            if prev is not None:
+                node.forwards_ptr = prev
+                if isinstance(node.h, tuple):
+                    node.h = (prev.h[0] + prev.cost[0] - node.cost[0], node.h[1])
+                else:
+                    node.h = prev.h + (prev.cost - node.cost)
+            if node.standard_node:
+                assert node.coord not in path
+                path.insert(0, node.coord)
+            if node.back_ptr == node:
+                return path
+            prev, node = node, node.back_ptr
 
     def forwards_extend_path(self, path):
-        """Extends the path from self to the goal node,  following
-        forwards pointers,  only includes standard nodes
-
-        path - current path to extend towards the goal, as list of joint
-               configuration space coordinates
-        """
-        if self.forwards_ptr == self:
-            return path
-        if self.forwards_ptr.standard_node:
-            path.append(self.forwards_ptr.coord)
-        return self.forwards_ptr.forwards_extend_path(path)
+        """Append standard nodes along the cached suffix without recursion."""
+        node = self
+        seen = set()
+        while node.forwards_ptr != node:
+            if node in seen:
+                raise RuntimeError("Cycle in ODrM* forward pointers")
+            seen.add(node)
+            node = node.forwards_ptr
+            if node.standard_node:
+                path.append(node.coord)
+        return path
 
     def add_col_set(self, c):
         """Adds the contents of c to self.col_set.
@@ -1503,62 +1496,68 @@ class mstar_node(object):
         return False
 
     def back_prop_col_set(self, new_col, open_list, epeastar=False):
-        """Propagates the collision dependencies found by its children
-        to the parent,  which adds any new dependencies to this col_set
+        """Propagate collision dependencies with an explicit DFS stack.
 
-        new_col   - the new collision set to add
-        open_list - the open list to which nodes with changed collisoin
-                    sets are added,  assumed to be a SortedCollection
+        Iterator frames preserve recursive visitation and OPEN insertion order.
+        Read the parent's current collision set at each child visit, just as
+        the recursive call did: a descendant may have enlarged it meanwhile.
         """
-        _stat_inc(self._stats, "backprop_calls")
-        further = self.add_col_set(new_col)
-        if further:
-            _stat_inc(self._stats, "collision_group_updates")
-            _stat_inc(self._stats, "backpropagated_records")
-            _stat_max(
-                self._stats,
-                "max_collision_group_size",
-                max((len(group) for group in self.col_set), default=0),
-            )
-            self.colset_changed = True
-            if not self.open:
-                # assert self.closed
-                self.open = True
-                # self.closed = False
-                self.offset = 0
+        frames = []
+        node, incoming = self, new_col
+        while True:
+            _stat_inc(node._stats, "backprop_calls")
+            if node.add_col_set(incoming):
+                _stat_inc(node._stats, "collision_group_updates")
+                _stat_inc(node._stats, "backpropagated_records")
+                _stat_max(
+                    node._stats,
+                    "max_collision_group_size",
+                    max((len(group) for group in node.col_set), default=0),
+                )
+                node.colset_changed = True
+                if not node.open:
+                    node.open = True
+                    node.offset = 0
+                    open_list.insert(node)
+                    _stat_inc(node._stats, "open_pushes")
+                    _stat_inc(node._stats, "reopened")
+                    _account_open(node._stats, open_list)
+                elif epeastar and node.offset != 0:
+                    node.offset = 0
+                    open_list.insert(node)
+                    _stat_inc(node._stats, "open_pushes")
+                    _account_open(node._stats, open_list)
+                frames.append((node, iter(node.back_prop_set)))
 
-                # Inserting to the left of any node with the same key
-                # value,  to encourage exploring closer to the collison
-                open_list.insert(self)
-                _stat_inc(self._stats, "open_pushes")
-                _stat_inc(self._stats, "reopened")
-                _account_open(self._stats, open_list)
-            elif epeastar and self.offset != 0:
-                # Need to reset the offset and reinsert to allow a path
-                # to be found even if the node is already in the open
-                # list
-                self.offset = 0
-                # Inserting to the left of any node with the same key
-                # value, to encourage exploring closer to the collison
-                open_list.insert(self)
-                _stat_inc(self._stats, "open_pushes")
-                _account_open(self._stats, open_list)
-            for j in self.back_prop_set:
-                j.back_prop_col_set(self.col_set, open_list, epeastar=epeastar)
+            # Return through completed frames until the next child is found.
+            while frames:
+                parent, children = frames[-1]
+                try:
+                    node = next(children)
+                except StopIteration:
+                    frames.pop()
+                else:
+                    incoming = parent.col_set
+                    break
+            else:
+                return
 
     def get_step(self):
-        """Returns the coordinate of the next standard node in the path,
-
-        returns:
-
-        None if no such thing
-        """
-        if self.forwards_ptr is None:
+        """Return the next standard coordinate along cached forward pointers."""
+        node = self.forwards_ptr
+        if node is None:
             return None
-        if self.forwards_ptr.standard_node:
-            return self.forwards_ptr.coord
-        else:
-            return self.forwards_ptr.get_step()
+        if node.standard_node:
+            return node.coord
+        seen = set()
+        while node is not None:
+            if node in seen:
+                raise RuntimeError("Cycle in ODrM* intermediate forward pointers")
+            seen.add(node)
+            if node.standard_node:
+                return node.coord
+            node = node.forwards_ptr
+        return None
 
 
 def individually_optimal_paths(obs_map, init_pos, goals):

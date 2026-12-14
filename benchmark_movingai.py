@@ -1,12 +1,9 @@
-"""Evaluate six MAPF algorithms on the ten maps used in the appendix.
+"""Run the six-solver MovingAI benchmark, one scenario batch at a time.
 
-Edit CONFIG and run this file in VS Code or with Python. Keep cbs.py,
-cbs_star.py, and your existing mapf_algos package beside this script.
-The defaults run 2,000 instances with all six algorithms (12,000 solver runs).
-CBS includes bypassing. CBS* is the frozen recommended version, renamed.
-LaCAM* timeout incumbents are recorded separately from optimal completions.
-Each fresh run writes timestamped files under results/movingai_recommended.
-To resume this version, set CONFIG["resume_timestamp"] to its printed timestamp.
+Edit CONFIG below or call run_benchmark(config) from Python. Each of the five
+batches covers all ten maps, eight agent counts, and five random scenarios
+(400 instances, 2,400 solver runs). Results are checkpointed after each run.
+Resume only with matching solver/data hashes and the original run timestamp.
 """
 
 from __future__ import annotations
@@ -32,20 +29,22 @@ BENCHMARK_MAPS = [
     "empty-32-32",
     "random-32-32-10",
     "random-64-64-10",
-    # "room-32-32-4",
-    # "warehouse-10-20-10-2-1",
-    # "warehouse-10-20-10-2-2",
-    # "warehouse-20-40-10-2-1",
-    # "den520d",
-    # "ost003d",
-    # "brc202d",
+    "room-32-32-4",
+    "warehouse-10-20-10-2-1",
+    "warehouse-10-20-10-2-2",
+    "warehouse-20-40-10-2-1",
+    "den520d",
+    "ost003d",
+    "brc202d",
 ]
 
 CONFIG = {
     "benchmark_dir": SCRIPT_DIR / "data" / "movingai",
-    "output_dir": SCRIPT_DIR / "results" / "movingai_recommended",
+    "output_dir": SCRIPT_DIR / "results" / "movingai",
     "maps": BENCHMARK_MAPS.copy(),
-    "scenario_numbers": list(range(1, 26)),
+    # Scenario batches: 1–5, 6–10, 11–15, 16–20, 21–25.
+    # Keep all ten maps and all eight agent counts in each batch.
+    "scenario_numbers": list(range(1, 6)),
     "agent_counts": list(range(5, 41, 5)),
     "algorithms": ["CBS", "CBS*", "LaCAM", "LaCAM*", "EPEA*", "ODrM*"],
     "time_limit": 30.0,
@@ -623,22 +622,40 @@ def summarize_group(rows):
     }
 
 
-def output_path(output_dir, stem, extension, timestamp):
-    suffix = f"_{timestamp}" if timestamp != "legacy" else ""
+def scenario_tag(numbers):
+    """Encode the exact selected scenario set using compact inclusive ranges.
+
+    Examples: [1, 2, 3, 4, 5] -> scen01-05; [1, 3, 4] -> scen01_03-04.
+    """
+    ordered = sorted(numbers)
+    ranges = []
+    start = end = ordered[0]
+    for number in ordered[1:]:
+        if number == end + 1:
+            end = number
+        else:
+            ranges.append(f"{start:02d}" if start == end else f"{start:02d}-{end:02d}")
+            start = end = number
+    ranges.append(f"{start:02d}" if start == end else f"{start:02d}-{end:02d}")
+    return "scen" + "_".join(ranges)
+
+
+def output_path(output_dir, stem, extension, file_tag):
+    suffix = f"_{file_tag}" if file_tag != "legacy" else ""
     return output_dir / f"{stem}{suffix}.{extension}"
 
 
-def save_summaries(rows, output_dir, timestamp):
+def save_summaries(rows, output_dir, file_tag):
     groups, by_algorithm = {}, {}
     for row in rows:
         key = row["map_name"], int(row["k"]), row["algorithm"]
         groups.setdefault(key, []).append(row)
         by_algorithm.setdefault(row["algorithm"], []).append(row)
-    write_csv(output_path(output_dir, "movingai_summary", "csv", timestamp), [
+    write_csv(output_path(output_dir, "movingai_summary", "csv", file_tag), [
         {"map_name": name, "k": k, "algorithm": algorithm, **summarize_group(group)}
         for (name, k, algorithm), group in sorted(groups.items())
     ])
-    write_csv(output_path(output_dir, "movingai_aggregate", "csv", timestamp), [
+    write_csv(output_path(output_dir, "movingai_aggregate", "csv", file_tag), [
         {"algorithm": algorithm, **summarize_group(group)}
         for algorithm, group in sorted(by_algorithm.items())
     ])
@@ -711,11 +728,23 @@ def run_benchmark(config):
             timestamp = now.strftime("%Y%m%d_%H%M%S_%f")
         if any(output_dir.glob(f"movingai_*_{timestamp}.*")):
             raise FileExistsError(f"Experiment timestamp already exists: {timestamp}")
-    metadata_path = output_path(output_dir, "movingai_instances", "json", timestamp)
-    results_path = output_path(output_dir, "movingai_detailed", "csv", timestamp)
-    print(f"Run timestamp: {timestamp} | Results directory: {output_dir}", flush=True)
+    batch_tag = scenario_tag(config["scenario_numbers"])
+    file_tag = f"{batch_tag}_{timestamp}" if timestamp != "legacy" else "legacy"
+    # Preserve compatibility with runs started before scenario tags were added.
+    # Resume in their original files, never rename or silently mix runs.
+    if resuming and not output_path(output_dir, "movingai_instances", "json", file_tag).exists():
+        old_metadata = output_path(output_dir, "movingai_instances", "json", timestamp)
+        if old_metadata.exists():
+            file_tag = timestamp
+    metadata_path = output_path(output_dir, "movingai_instances", "json", file_tag)
+    results_path = output_path(output_dir, "movingai_detailed", "csv", file_tag)
+    print(f"Scenario batch: {batch_tag} | Run timestamp: {timestamp}", flush=True)
+    print(f"Results directory: {output_dir}", flush=True)
+    print(f"Detailed results: {results_path.name}", flush=True)
     if resuming and not metadata_path.exists():
-        raise FileNotFoundError(f"No experiment metadata for resume_timestamp={timestamp!r}: {metadata_path}")
+        raise FileNotFoundError(
+            f"No experiment metadata for {batch_tag} and resume_timestamp={timestamp!r}: {metadata_path}"
+        )
     protocol = {
         "maps": config["maps"], "scenario_set": SCENARIO_SET,
         "scenario_numbers": config["scenario_numbers"],
@@ -748,7 +777,8 @@ def run_benchmark(config):
     else:
         atomic_json(metadata_path, {**protocol, "protocol": protocol,
                                     "driver_sha256": sha256(__file__), "run_timestamp": timestamp,
-                                    "source_paths": {name: str(path) for name, path in sources.items()},
+                                    "scenario_batch": batch_tag,
+                                    "source_paths": {name: path.relative_to(SCRIPT_DIR).as_posix() if path.is_relative_to(SCRIPT_DIR) else path.name for name, path in sources.items()},
                                     "python_version": sys.version,
                                     "instances": instances})
 
@@ -777,7 +807,7 @@ def run_benchmark(config):
                     continue
                 if current_map != instance["map_name"]:
                     if current_map is not None:
-                        save_summaries(rows, output_dir, timestamp)
+                        save_summaries(rows, output_dir, file_tag)
                     current_map = instance["map_name"]
                     _, _, free = read_map(maps[current_map])
                     graph = grid_graph(free)
@@ -805,7 +835,7 @@ def run_benchmark(config):
                     if row["status"] == "error":
                         raise RuntimeError(f"{instance['id']} / {algorithm}: {row['error']}")
     finally:
-        save_summaries(rows, output_dir, timestamp)
+        save_summaries(rows, output_dir, file_tag)
         print(f"Saved {len(rows)}/{total_runs} runs to {results_path}", flush=True)
 
 
