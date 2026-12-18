@@ -1,106 +1,119 @@
-# CBS*: Complete Conflict-Based Search for Multi-Agent Path Finding
+# CBS* with composition
 
-Research implementation of CBS* and the experimental evaluation accompanying the AAAI-27 paper **Complete Conflict-Based Search for Multi-Agent Path Finding**.
-
-CBS* extends CBS with conflict-specific joint-loop detection and permanent merge-and-restart operations. Helpful bypasses are tried before loop detection and ordinary splitting. The low-level solver uses a finite timeless search after the last applicable temporal constraint and caches reusable optimal results.
-
-## Contents
-
-```text
-cbs-star/
-├── cbs_star.py                    # CBS*: merge-and-restart
-├── cbs.py                         # CBS baseline with helpful bypasses
-├── mapf_algos/
-│   ├── lacam.py                    # LaCAM and LaCAM*
-│   ├── epea_star.py                # EPEA* (sum of loss)
-│   └── odrm_star.py                # ODrM*, with iterative traversal fixes
-├── benchmark_movingai.py  # MovingAI evaluation
-├── unsolvable_benchmark.py        # Six classes of unsolvable instances
-├── data/
-│   ├── movingai/                  # Ten maps and 250 random scenarios
-│   └── unsolvable_instances.json  # Fixed set of 480 unsolvable instances
-├── figures/                      # Figure-generation notebooks
-├── tests/test_solvers.py          # Small-instance exact oracle tests
-├── results/                      # Output directory (initially empty)
-└── LICENSE
-```
-
-Python 3.10 or newer is required. The solvers, benchmark drivers, and tests use only the Python standard library. Run commands from the repository root. Install optional notebook dependencies only if regenerating figures:
-
-```bash
-python -m pip install jupyter matplotlib networkx
-```
-
-## Quick check
-
-```bash
-python -m unittest discover -s tests -v
-```
-
-## Using CBS*
+Keep all five solver modules together on the Python import path. The public entry point and default sum-of-loss objective are unchanged. Only the standard library is required.
 
 ```python
 from cbs_star import CBSStar
 
-graph = {"u": ["v"], "v": ["u"]}
-starts = {0: "u", 1: "v"}
-goals = {0: "v", 1: "u"}
-solver = CBSStar(graph, starts, goals, objective="sum_of_loss",
-                 max_runtime_sec=30.0)
-solution, info = solver.solve()
-print(info["status"])  # no_solution
+graph = {0: [1, 2], 1: [0, 3], 2: [0, 3], 3: [1, 2]}
+solver = CBSStar(graph, {0: 0, 1: 1}, {0: 1, 1: 0}, objective="SOC")
+paths, info = solver.solve()
+print(info["status"], info.get("final_cost"), paths)
 ```
 
-Supply an adjacency-list graph with unit-duration moves and waits, distinct starts and distinct goals, and matching agent IDs. `solution` maps each meta-agent (a frozenset of agent IDs) to a joint path; coordinates in each joint configuration follow sorted agent IDs. `info` contains status, cost, expansion counts, and merge statistics. CBS* supports `sum_of_loss` (the paper's evaluation objective), `SOC`, and `makespan`. A time limit may result in `timeout`, which is not a proof of infeasibility. The experimental local-merging mode is not included in this release.
+The constructor accepts `max_runtime_sec` as a duration in seconds. Internal helpers take `time_limit`, an absolute `perf_counter()` cutoff shared by the entire search. Use `None` for unlimited runtime.
 
-## MovingAI solvable benchmark
+## Architecture
 
-The default configuration runs scenarios 1–5 across all ten maps, with 5, 10, ..., 40 agents and all six evaluated algorithms. Each of the five scenario batches comprises 400 instances and 2,400 solver runs. The full experiment comprises 2,000 instances and 12,000 runs. The driver reuses locally available MovingAI maps and scenarios and downloads missing datasets automatically by default (`download_if_missing=True`).
+CBSStar is a standalone class. It constructs a LowLevelSearch planner and a ConflictHandler helper once per instance. Each solve creates its own RuntimeStats. When updating an older checkout, remove cbs_star_soc.py and cbs_star_single_agent.py. Both searches now belong to LowLevelSearch. No helper inherits from another or holds a reference to the solver. Each _search call owns a local OPEN priority queue in cbs_star.py. The solver owns the algorithm and calls the helpers explicitly.
 
-```bash
-python benchmark_movingai.py
-```
+The forwarding methods on CBSStar have been removed. Code accessing private cache fields on CBSStar must migrate to solver.planner.cache.stats() or the returned diagnostics.
 
-Set `CONFIG["scenario_numbers"]` in the script to `list(range(6, 11))`, then `list(range(11, 16))`, `list(range(16, 21))`, and `list(range(21, 26))` for the remaining batches. The time limit is 30 seconds, including solver initialization, and the seed is 0. The configuration can also be passed programmatically:
+## Low-level search
 
-```python
-from benchmark_movingai import CONFIG, run_benchmark
+All objectives use `solver.planner.plan(meta_agent, constraints, time_limit)`. The planner chooses the search based on the problem objective and the size of the meta-agent.
 
-run_benchmark(dict(CONFIG, scenario_numbers=[1],
-                   maps=["empty-32-32"], agent_counts=[5],
-                   time_limit=5.0))
-```
+- SOL and makespan use `_single_agent_search` for singletons and `_joint_search` for merged groups.
+- SOC uses `_soc_search` for either group size. A settlement mask records which agents must remain at their goals.
+- The two joint searches share `_shortest_path_no_time` and its suffix cache. The mask is part of the cache key.
 
-For validation without solver execution, set `dry_run=True`. The driver writes timestamped detailed, summary and aggregate CSVs and a JSON instance manifest (including the run protocol and source hashes) to `results/movingai/`. It checkpoints results as the experiment progresses. For resumption, use the same scenario batch and `CONFIG["resume_timestamp"]` matching the original timestamp, with identical solver sources and configuration. Errors are retried; completed and timed-out runs are retained. Do not resume a run with a different implementation.
+## Reading the code
 
-`completed` denotes a timely feasible solution for LaCAM, a timely certified optimal solution for the other solvers, or a timely proof of infeasibility. A LaCAM* timeout incumbent is recorded separately and is not a certified optimal completion. Errors are not treated as valid results. Capped runtime assigns the time limit to incomplete runs.
+- cbs_star.py contains Algorithm 1 in _search and _replan_and_bypass, plus Algorithm 2 in `_detect_joint_loop`. The recurrence check precedes the loop scan.
+- cbs_star_low_level_search.py contains Algorithm 3 and timeless joint A*. It reuses the exact suffix cost returned by A*. It also handles constraints, joint moves and path reconstruction.
+  - `LowLevelCache` in the same file stores plans and suffixes. `LowLevelSearch.plan` checks the cache before searching and saves completed paths and proven failures. Timeouts are never cached.
+- cbs_star_mapf_problem.py defines MAPFProblem, path costs and heuristics.
+- cbs_star_conflict_handler.py handles first conflicts, spatial signatures, constraints and conflict counting.
+- cbs_star_runtime_stats.py collects counters, timings and merge history. CBSStar manages OPEN, planning, conflict checks, timeouts, tracing and results.
 
-## Unsolvable benchmark
+### Type imports
 
-The default evaluation generates six classes of unsolvable 10-by-10 grid instances, with 5, 10, ..., 40 agents and 10 repetitions per class and agent count (480 instances, 1,920 runs). The four complete solvers are CBS*, LaCAM*, EPEA* and ODrM*. The objective is sum of loss, the seed is 0 and the time limit is 30 seconds.
+Import types directly from the module that defines them.
 
-```bash
-python unsolvable_benchmark.py
-```
+| Module | Types |
+|---|---|
+| `cbs_star` | `CTNode` |
+| `cbs_star_conflict_handler` | `Conflict`, `Constraint`, `ConflictSignature` |
+| `cbs_star_low_level_search` | `ConstraintIndex` |
+| `cbs_star_mapf_problem` | `Vertex`, `MetaAgent`, `JointConfig`, `SinglePath`, `JointPath`, `InternalPath`, `SearchTimeout` |
 
-For a small smoke test:
+## Child costs
 
-```bash
-python unsolvable_benchmark.py --k_min 5 --k_max 5 --reps 1 --time_limit 5
-```
+For SOL and SOC, each feasible split child replaces exactly one group path. Its cost is the parent cost minus the old group cost plus the new group cost. Both group costs are already available from the bypass test. Makespan still uses the maximum over all paths. Initial roots and restart roots use the full objective.
 
-The exact benchmark instances are also included in `data/unsolvable_instances.json`. Use `--generate_only` to save the generated instances without running any solver. Output filenames are timestamped by default. `--no_timestamp` uses the exact configured paths (and may overwrite prior outputs). The detailed CSV distinguishes certified infeasibility, timeout, and error; capped runtime is used for aggregation.
+## Cleanup and benchmark impact
 
-## Figures and numerical results
+The bypass trials already solve both split subproblems whenever no bypass succeeds. Algorithm 1 now inserts the feasible children directly. A restart reuses unaffected unconstrained root paths. The old code usually served these redundant requests from cache. This reduces calls and cache hits, with no expected reduction in low-level expansions from these changes alone.
 
-The figure-generation notebooks use detailed CSVs produced by the benchmark drivers. Copy the five complete final MovingAI detailed CSVs into `results/movingai/`, set their filenames in `CSV_FILES` in `figures/SolvableBenchmarksPlot.ipynb`, and run the notebook. Select all 25 scenarios for the final paper figures. By default, incomplete selected batches, overlapping runs, and error rows are rejected. It generates the completion-rate and mean-capped-runtime figures.
+The legacy conflict_low_level_calls, conflict_low_level_expansions and conflict_low_level_time_sec fields stay zero. Child planning is charged to bypass_low_level_* and root_low_level_* covers initial planning only. Verbose messages changed. Regenerate benchmarks before comparing call counts or timings. Joint path cost now delegates to path_cost. No entire private search routine was identified as unused. The merge_and_restart argument is retained for compatibility.
 
-`figures/UnsolvableInstancesPlot.ipynb` uses `capped_runtime_sec` from the completed unsolvable benchmark detailed CSV in `results/`. If there is exactly one matching file, the notebook selects it automatically; otherwise set `CSV_FILE` to the desired timestamped filename. Both benchmark notebooks can be run from the repository root or the `figures/` directory. The remaining notebooks generate the illustrative diagrams; run these with working directory `figures/`.
+## Verification
 
-## Reproducibility and versioning
+Run `python -m unittest -v` in this directory. Eleven tests cover cache behavior, cost objectives, merging, restart, bypass, loop bounds, constrained planning, repeated solves, timeout and infeasibility.
 
-Use the Git revision or release tag together with the experiment metadata to identify the exact code used for each run. Historical experiments may have used earlier versions of the solvers; in particular, moving joint-loop detection after bypassing and pruning can change runtime and loop-detection statistics. Use the matching source revision for historical runs, or run a new evaluation with the current release. Keep raw results and manifests with the corresponding source version.
+For the optional differential check, copy the original uploaded script here as old.py and run `python compare_original.py`. The seed generates 300 small connected graphs with two or three agents, each tested under three objectives. The comparison checks exact paths, statuses, costs, partitions, CT expansions, generated nodes, merge histories, bypass successes, low-level expansions and diagnostic keys. This checks parity with the original implementation on these instances. It does not independently prove optimality or reproduce the paper's full benchmarks.
 
-## Citation and licensing
+## Method visibility
 
-Please cite the accompanying paper and the original baseline and benchmark publications. The original project LICENSE and baseline attribution headers are retained. Consult the baseline attribution headers and upstream license terms before redistributing baseline implementations or benchmark data. The ODrM* source header notes that the upstream repository lacks an explicit license; this release does not establish permission to redistribute that code.
+Use `CBSStar.solve()` for high-level search and `LowLevelSearch.plan()` for constrained planning. The internal methods `_detect_joint_loop`, `_low_level_search` and `_shortest_path_no_time` follow the same naming convention as the other private search helpers. Public cost and path conversion utilities remain available on `MAPFProblem`.
+
+## Migrating helper calls
+
+The CBSStar constructor and solve() are unchanged. For direct helper access use the owning component.
+
+| Former solver method | Replacement |
+|---|---|
+| solution_cost, path_cost, transition_cost, heuristic, timed_out | Same method on solver.problem |
+| find_first_conflict, count_conflicts, constraint_from_conflict, spatial_conflict_signature | Same method on solver.conflict_handler |
+| low_level_search(meta_agent, constraints, time_limit) | solver.planner.plan(meta_agent, constraints, time_limit) returns internal path, expansions, status and cache-hit flag |
+| shortest_path_no_time | Timeless suffix planning is internal to the planner. Use solver.planner.plan for complete paths. |
+
+Internal singleton paths contain vertices. Public paths contain joint configurations.
+Use solver.problem.export_path(meta_agent, path) on a successful internal path to obtain the public format.
+Conflict routines expect internal paths. Use solver.problem.solution_cost(paths) on the public solution returned by solve().
+
+## Descriptive names
+
+The CBSStar constructor and solve() are unchanged. Update keyword arguments and direct field access if you use the internal modules.
+
+| Previous name | Current name |
+|---|---|
+| m, C | meta_agent, constraints |
+| CTNode.M, CTNode.C, CTNode.Pi | partition, constraints, paths |
+| q, q_start, q_goal, q_next | configuration, start_configuration, goal_configuration, next_configuration |
+| t | time_step |
+| Constraint.u, Constraint.v | source, target |
+| Conflict.a1, Conflict.a2 | first_agent, second_agent |
+| Conflict.u1, Conflict.v1, Conflict.u2, Conflict.v2 | first_source, first_target, second_source, second_target |
+
+A* retains g (cost so far), h (estimated remaining cost) and f (estimated total cost). Verbose traces use the new field names.
+
+## Updating imports and helper calls
+
+The CBSStar constructor, solve(), planner.plan(), objective names and statistics keys are unchanged.
+Replace the old modules when updating an existing checkout.
+
+| Previous name | Current name |
+|---|---|
+| cbs_star_search_problem.SearchProblem | cbs_star_mapf_problem.MAPFProblem |
+| cbs_star_search_cache.SearchCache | cbs_star_low_level_search.LowLevelCache |
+| problem.delta | problem.transition_cost |
+| problem.singleton_cost | problem.single_agent_transition_cost |
+| problem.agents_of | problem.ordered_agents |
+| problem.start_config, problem.goal_config | problem.start_configuration, problem.goal_configuration |
+| problem.location | problem.configuration_at |
+| problem.dist_to_goal | problem.distances_to_goal |
+| safe_terminal_indexed, reconstruct | LowLevelSearch._can_wait_at_goal, LowLevelSearch._reconstruct_path |
+
+Direct callers of cache suffix methods should use the keyword cache_key instead of key.
+The separate single-file CBS baseline uses MAPFProblem and CachedSearchResult.
