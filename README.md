@@ -1,119 +1,88 @@
-# CBS* with composition
+# CBS* for Multi-Agent Path Finding
 
-Keep all five solver modules together on the Python import path. The public entry point and default sum-of-loss objective are unchanged. Only the standard library is required.
+CBS* finds optimal, collision-free paths for agents moving on a graph. It extends Conflict-Based Search (CBS) with joint-loop detection and merge-and-restart so it can also determine when an instance has no solution.
+
+At each time step, an agent can move to a neighboring vertex or wait. Two agents cannot occupy the same vertex at the same time or traverse the same edge in opposite directions during a step. An agent stays at its goal after its path ends.
+
+## Quick start
+
+Keep the five solver modules in the same directory. The solver uses only the Python standard library.
+
+In this example, agent 0 needs to travel from vertex 0 to vertex 3. Agent 1 starts at its goal, vertex 2, which lies on the only route through the corridor. It must step aside to vertex 4 and then return.
 
 ```python
 from cbs_star import CBSStar
 
-graph = {0: [1, 2], 1: [0, 3], 2: [0, 3], 3: [1, 2]}
-solver = CBSStar(graph, {0: 0, 1: 1}, {0: 1, 1: 0}, objective="SOC")
+graph = {0: [1], 1: [0, 2], 2: [1, 3, 4], 3: [2], 4: [2]}
+starts = {0: 0, 1: 2}
+goals = {0: 3, 1: 2}
+
+solver = CBSStar(graph, starts, goals, objective="sum_of_loss", max_runtime_sec=30)
 paths, info = solver.solve()
-print(info["status"], info.get("final_cost"), paths)
+
+print(info["status"])
+if paths is not None:
+    print("Cost", info["final_cost"])
+    for group, path in paths.items():
+        print("Agents", sorted(group), "Path", path)
 ```
 
-The constructor accepts `max_runtime_sec` as a duration in seconds. Internal helpers take `time_limit`, an absolute `perf_counter()` cutoff shared by the entire search. Use `None` for unlimited runtime.
+The graph maps each hashable vertex to its neighbors. Both `starts` and `goals` map the same integer agent IDs to vertices. Each move or wait takes one time step.
 
-## Architecture
+## Choosing an objective
 
-CBSStar is a standalone class. It constructs a LowLevelSearch planner and a ConflictHandler helper once per instance. Each solve creates its own RuntimeStats. When updating an older checkout, remove cbs_star_soc.py and cbs_star_single_agent.py. Both searches now belong to LowLevelSearch. No helper inherits from another or holds a reference to the solver. Each _search call owns a local OPEN priority queue in cbs_star.py. The solver owns the algorithm and calls the helpers explicitly.
+One optimal solution to the example has agent 0 follow `0 → 1 → 2 → 3` while agent 1 follows `2 → 2 → 4 → 2`.
 
-The forwarding methods on CBSStar have been removed. Code accessing private cache fields on CBSStar must migrate to solver.planner.cache.stats() or the returned diagnostics.
+| Objective | What CBS* minimizes | Example cost |
+|---|---|---:|
+| `"sum_of_loss"` (default) | Total steps across agents, excluding waits at their own goals | 5 |
+| `"SOC"` | Sum of the times at which agents reach their goals for the last time | 6 |
+| `"makespan"` | Time when all agents have reached their goals permanently | 3 |
 
-## Low-level search
+The first wait by agent 1 explains the difference between sum of loss and SOC. The wait is free under sum of loss because agent 1 is at its goal. It counts toward SOC because agent 1 leaves and only settles at time 3.
 
-All objectives use `solver.planner.plan(meta_agent, constraints, time_limit)`. The planner chooses the search based on the problem objective and the size of the meta-agent.
+## Reading the result
 
-- SOL and makespan use `_single_agent_search` for singletons and `_joint_search` for merged groups.
-- SOC uses `_soc_search` for either group size. A settlement mask records which agents must remain at their goals.
-- The two joint searches share `_shortest_path_no_time` and its suffix cache. The mask is part of the cache key.
+`solve()` returns `(paths, info)`. Each key in `paths` is a `frozenset` of agent IDs planned together, called a *meta-agent*. Each value is a list of position tuples starting at time 0. Positions follow ascending agent ID order, even for a group of one.
 
-## Reading the code
+For example, if agents 0 and 1 are merged, the tuple `(2, 4)` at time 2 means that agent 0 occupies vertex 2 and agent 1 occupies vertex 4.
 
-- cbs_star.py contains Algorithm 1 in _search and _replan_and_bypass, plus Algorithm 2 in `_detect_joint_loop`. The recurrence check precedes the loop scan.
-- cbs_star_low_level_search.py contains Algorithm 3 and timeless joint A*. It reuses the exact suffix cost returned by A*. It also handles constraints, joint moves and path reconstruction.
-  - `LowLevelCache` in the same file stores plans and suffixes. `LowLevelSearch.plan` checks the cache before searching and saves completed paths and proven failures. Timeouts are never cached.
-- cbs_star_mapf_problem.py defines MAPFProblem, path costs and heuristics.
-- cbs_star_conflict_handler.py handles first conflicts, spatial signatures, constraints and conflict counting.
-- cbs_star_runtime_stats.py collects counters, timings and merge history. CBSStar manages OPEN, planning, conflict checks, timeouts, tracing and results.
-
-### Type imports
-
-Import types directly from the module that defines them.
-
-| Module | Types |
+| `info["status"]` | Meaning |
 |---|---|
-| `cbs_star` | `CTNode` |
-| `cbs_star_conflict_handler` | `Conflict`, `Constraint`, `ConflictSignature` |
-| `cbs_star_low_level_search` | `ConstraintIndex` |
-| `cbs_star_mapf_problem` | `Vertex`, `MetaAgent`, `JointConfig`, `SinglePath`, `JointPath`, `InternalPath`, `SearchTimeout` |
+| `solution` | The solver found an optimal solution. Its cost is in `info["final_cost"]`. |
+| `no_solution_at_root` | At least one agent cannot reach its goal even in isolation. |
+| `no_solution` | The search established that no collision-free solution exists. |
+| `timeout` | The time limit expired. Feasibility remains unknown. |
 
-## Child costs
+`paths` is `None` for every status except `solution`. The optional `max_runtime_sec` limits each call to `solve()` in seconds. The default is `None`, which allows unlimited search time.
 
-For SOL and SOC, each feasible split child replaces exactly one group path. Its cost is the parent cost minus the old group cost plus the new group cost. Both group costs are already available from the bypass test. Makespan still uses the maximum over all paths. Initial roots and restart roots use the full objective.
+Each call starts with a fresh queue, caches, and statistics. The `info` dictionary includes `ct_expansions`, `low_level_expansions`, `low_level_cache_hits`, `bypass_successes`, `merges`, and `merge_history`. Use `solve(verbose=True)` to collect the search trace in `info["log"]`.
 
-## Cleanup and benchmark impact
+## How CBS* works
 
-The bypass trials already solve both split subproblems whenever no bypass succeeds. Algorithm 1 now inserts the feasible children directly. A restart reuses unaffected unconstrained root paths. The old code usually served these redundant requests from cache. This reduces calls and cache hits, with no expected reduction in low-level expansions from these changes alone.
+1. **Plan independently.** The root of the constraint tree contains an optimal path for each agent. The solver expands a minimum-cost node and selects its earliest conflict. If there is no conflict, the paths form a solution.
+2. **Try a bypass.** The solver replans one conflicting group at a time under a candidate constraint. If a replacement preserves the group cost and reduces the conflict count, the solver adopts the path without adding the constraint.
+3. **Check for a joint loop.** When a conflict recurs at the same location or edge, the solver checks whether the two groups repeated a joint configuration since the earliest recorded split for that conflict. If so, it merges the groups and restarts the search with the new partition. Unaffected groups keep their unconstrained root paths.
+4. **Split otherwise.** Each feasible trial becomes a child with its corresponding constraint. For sum of loss and SOC, the solver updates the parent cost by replacing the affected group's contribution. For makespan, it takes the maximum path duration.
 
-The legacy conflict_low_level_calls, conflict_low_level_expansions and conflict_low_level_time_sec fields stay zero. Child planning is charged to bypass_low_level_* and root_low_level_* covers initial planning only. Verbose messages changed. Regenerate benchmarks before comparing call counts or timings. Joint path cost now delegates to path_cost. No entire private search routine was identified as unused. The merge_and_restart argument is retained for compatibility.
+The low-level planner uses A* to find a path for one agent or a joint path for a merged group. For SOC, it tracks which agents have permanently settled at their goals. Once time-dependent constraints expire, the planner can search without a time coordinate and reuse cached path suffixes.
 
-## Verification
+## Code guide
 
-Run `python -m unittest -v` in this directory. Eleven tests cover cache behavior, cost objectives, merging, restart, bypass, loop bounds, constrained planning, repeated solves, timeout and infeasibility.
-
-For the optional differential check, copy the original uploaded script here as old.py and run `python compare_original.py`. The seed generates 300 small connected graphs with two or three agents, each tested under three objectives. The comparison checks exact paths, statuses, costs, partitions, CT expansions, generated nodes, merge histories, bypass successes, low-level expansions and diagnostic keys. This checks parity with the original implementation on these instances. It does not independently prove optimality or reproduce the paper's full benchmarks.
-
-## Method visibility
-
-Use `CBSStar.solve()` for high-level search and `LowLevelSearch.plan()` for constrained planning. The internal methods `_detect_joint_loop`, `_low_level_search` and `_shortest_path_no_time` follow the same naming convention as the other private search helpers. Public cost and path conversion utilities remain available on `MAPFProblem`.
-
-## Migrating helper calls
-
-The CBSStar constructor and solve() are unchanged. For direct helper access use the owning component.
-
-| Former solver method | Replacement |
+| File | Responsibility |
 |---|---|
-| solution_cost, path_cost, transition_cost, heuristic, timed_out | Same method on solver.problem |
-| find_first_conflict, count_conflicts, constraint_from_conflict, spatial_conflict_signature | Same method on solver.conflict_handler |
-| low_level_search(meta_agent, constraints, time_limit) | solver.planner.plan(meta_agent, constraints, time_limit) returns internal path, expansions, status and cache-hit flag |
-| shortest_path_no_time | Timeless suffix planning is internal to the planner. Use solver.planner.plan for complete paths. |
+| [cbs_star.py](cbs_star.py) | High-level search and joint-loop detection (Algorithms 1 and 2), the OPEN queue, and constraint-tree nodes |
+| [cbs_star_low_level_search.py](cbs_star_low_level_search.py) | Low-level planning (Algorithm 3), constraint indexing, joint moves, path reconstruction, and caching |
+| [cbs_star_conflict_handler.py](cbs_star_conflict_handler.py) | Conflict detection, conflict counting, and construction of vertex and edge constraints |
+| [cbs_star_mapf_problem.py](cbs_star_mapf_problem.py) | Graph and agent data, distance heuristics, path representations, and objective functions |
+| [cbs_star_runtime_stats.py](cbs_star_runtime_stats.py) | Search counters, timings, and merge history |
 
-Internal singleton paths contain vertices. Public paths contain joint configurations.
-Use solver.problem.export_path(meta_agent, path) on a successful internal path to obtain the public format.
-Conflict routines expect internal paths. Use solver.problem.solution_cost(paths) on the public solution returned by solve().
+## Tests
 
-## Descriptive names
+Run the CBS* regression tests from the solver directory.
 
-The CBSStar constructor and solve() are unchanged. Update keyword arguments and direct field access if you use the internal modules.
+```bash
+python -m unittest -v test_cbs_star
+```
 
-| Previous name | Current name |
-|---|---|
-| m, C | meta_agent, constraints |
-| CTNode.M, CTNode.C, CTNode.Pi | partition, constraints, paths |
-| q, q_start, q_goal, q_next | configuration, start_configuration, goal_configuration, next_configuration |
-| t | time_step |
-| Constraint.u, Constraint.v | source, target |
-| Conflict.a1, Conflict.a2 | first_agent, second_agent |
-| Conflict.u1, Conflict.v1, Conflict.u2, Conflict.v2 | first_source, first_target, second_source, second_target |
-
-A* retains g (cost so far), h (estimated remaining cost) and f (estimated total cost). Verbose traces use the new field names.
-
-## Updating imports and helper calls
-
-The CBSStar constructor, solve(), planner.plan(), objective names and statistics keys are unchanged.
-Replace the old modules when updating an existing checkout.
-
-| Previous name | Current name |
-|---|---|
-| cbs_star_search_problem.SearchProblem | cbs_star_mapf_problem.MAPFProblem |
-| cbs_star_search_cache.SearchCache | cbs_star_low_level_search.LowLevelCache |
-| problem.delta | problem.transition_cost |
-| problem.singleton_cost | problem.single_agent_transition_cost |
-| problem.agents_of | problem.ordered_agents |
-| problem.start_config, problem.goal_config | problem.start_configuration, problem.goal_configuration |
-| problem.location | problem.configuration_at |
-| problem.dist_to_goal | problem.distances_to_goal |
-| safe_terminal_indexed, reconstruct | LowLevelSearch._can_wait_at_goal, LowLevelSearch._reconstruct_path |
-
-Direct callers of cache suffix methods should use the keyword cache_key instead of key.
-The separate single-file CBS baseline uses MAPFProblem and CachedSearchResult.
+The tests cover all three objectives, constrained planning, bypasses, joint loops, merging and restarting, cache reuse, repeated solves, timeouts, and infeasible instances.
